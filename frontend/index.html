@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect 4 Coach</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div>
+        <h1>Connect 4 Coach</h1>
+        <p class="subtitle">Local exact-solver trainer with live Socratic coaching</p>
+      </div>
+      <div id="status-bar" class="status-bar" aria-live="polite">
+        <span id="status-dot" class="status-dot p1"></span>
+        <span id="status-text">Your turn (Red)</span>
+        <span id="move-count" class="move-count">Moves: 0</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="board-stage" aria-label="Connect 4 board">
+        <div class="board-grid-wrap">
+          <div class="corner-spacer"></div>
+          <div id="col-headers" class="col-headers"></div>
+
+          <div class="corner-spacer"></div>
+          <div id="col-markers" class="col-markers"></div>
+
+          <div id="row-labels" class="row-labels"></div>
+          <div id="board" class="board" role="grid" aria-label="7 by 6 Connect 4 grid"></div>
+        </div>
+        <p class="board-tip">Click a column or press keys <kbd>1</kbd>&ndash;<kbd>7</kbd> to drop a disc.</p>
+      </section>
+
+      <aside class="side-panel">
+        <section class="card controls-card">
+          <h2>Game Settings</h2>
+
+          <div class="control-group">
+            <label for="side-select">Your Side</label>
+            <select id="side-select">
+              <option value="1" selected>Play First (Red, Player 1)</option>
+              <option value="2">Play Second (Yellow, Player 2)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="difficulty-select">Bot Difficulty</label>
+            <select id="difficulty-select">
+              <option value="beginner">Beginner</option>
+              <option value="club" selected>Club</option>
+              <option value="strong">Strong</option>
+              <option value="perfect">Perfect</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="mode-select">Coaching Mode</label>
+            <select id="mode-select">
+              <option value="live" selected>Live Socratic</option>
+              <option value="postgame">Post-Game Only</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="strictness-select">Strictness</label>
+            <select id="strictness-select">
+              <option value="fundamentals" selected>Fundamentals</option>
+              <option value="strict">Strict</option>
+            </select>
+          </div>
+
+          <div class="button-row">
+            <button id="new-game-btn" class="btn btn-primary" type="button">New Game</button>
+            <button id="undo-btn" class="btn btn-secondary" type="button">Undo Turn</button>
+          </div>
+        </section>
+
+        <section id="praise-banner" class="card praise-banner hidden" aria-live="polite"></section>
+
+        <section id="coach-card" class="card coach-card hidden" aria-live="polite">
+          <div class="coach-header">
+            <span id="coach-badge" class="badge">BLUNDER</span>
+            <span id="coach-tier-label" class="tier-label">Tier 1 of 3</span>
+          </div>
+          <h3 id="coach-title" class="coach-title"></h3>
+          <p id="coach-message" class="coach-message"></p>
+          <p id="coach-refutation" class="coach-refutation hidden"></p>
+
+          <div class="coach-actions">
+            <button id="btn-try-again" class="btn btn-primary" type="button">Try Another Move</button>
+            <button id="btn-tier2" class="btn btn-secondary" type="button">Visual Hint (Tier 2)</button>
+            <button id="btn-tier3" class="btn btn-secondary" type="button">Show Solution (Tier 3)</button>
+            <button id="btn-play-anyway" class="btn btn-ghost" type="button">Play It Anyway</button>
+          </div>
+        </section>
+
+        <section id="postgame-card" class="card postgame-card hidden">
+          <h3>Game Complete</h3>
+          <p id="postgame-summary"></p>
+          <div class="move-string-box">
+            <label for="move-string-output">Move String</label>
+            <div class="copy-row">
+              <input id="move-string-output" type="text" readonly>
+              <button id="copy-moves-btn" class="btn btn-secondary" type="button">Copy</button>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
