@@ -12,14 +12,23 @@ const CONCEPT_LABELS = {
   suicide_move: "Suicide Moves",
   allows_opponent_fork: "Opponent Forks",
   missed_fork: "Missed Forks",
+  missed_short_win: "Missed Forced Win",
+  short_horizon_loss: "Short-Term Danger",
   center_control: "Center Control",
   center_stack_conceded: "Center Stack Control",
   missed_bottom_row_connection: "Bottom-Row Connections",
   weak_edge_play: "Edge Column Play",
   unnecessary_vertical_stack: "Unproductive Stacking",
-  deep_positional_drop: "Positional Drops",
-  strategic_drop: "Positional Drops",
+  deep_positional_drop: "Positional Shifts",
+  strategic_drop: "Positional Shifts",
 };
+
+function calmQualityLabel(quality) {
+  if (quality === "blunder") return "KEY MOMENT";
+  if (quality === "mistake" || quality === "inaccuracy") return "TACTICAL NOTE";
+  if (quality === "best") return "STRONG MOVE";
+  return "SOLID MOVE";
+}
 
 const state = {
   mode: "play", // "play" | "review"
@@ -43,7 +52,16 @@ const state = {
   hoveredCol: null,
   lastDrop: null,
   lastPraise: null,
+  lastBigPictureNote: null,
+  lastScoreSummary: null,
   intervention: null,
+  liveRefutationTimers: [],
+  liveRefutationActive: false,
+  liveRefutationMovesShown: 0,
+  qaThreadsByMove: {},
+  viewingArchivedQaMove: null,
+  qaLoading: false,
+  qaAbortController: null,
   botTimerId: null,
   tier1AbortController: null,
   detailsAbortController: null,
@@ -55,6 +73,7 @@ const state = {
   sessionMistakesCount: 0,
   gameRecorded: false,
   gameSaved: false,
+  winSoundPlayed: false,
   profile: null,
   savedGames: [],
   review: {
@@ -78,8 +97,6 @@ const rowLabelsEl = document.getElementById("row-labels");
 
 const tabPlayBtn = document.getElementById("tab-play");
 const tabReviewBtn = document.getElementById("tab-review");
-const llmStatusDotEl = document.getElementById("llm-status-dot");
-const llmStatusTextEl = document.getElementById("llm-status-text");
 const soundToggleBtn = document.getElementById("sound-toggle-btn");
 const themeToggleBtn = document.getElementById("theme-toggle-btn");
 
@@ -97,24 +114,42 @@ const difficultySelect = document.getElementById("difficulty-select");
 const modeSelect = document.getElementById("mode-select");
 const strictnessSelect = document.getElementById("strictness-select");
 const aiCoachToggle = document.getElementById("ai-coach-toggle");
-const aiModelSublineEl = document.getElementById("ai-model-subline");
+const aiModelStatusEl = document.getElementById("ai-model-status");
+const aiModelDotEl = document.getElementById("ai-model-dot");
+const aiModelIdEl = document.getElementById("ai-model-id");
+const aiModelStateEl = document.getElementById("ai-model-state");
 const newGameBtn = document.getElementById("new-game-btn");
 const undoBtn = document.getElementById("undo-btn");
 
+const scoreGuideBtn = document.getElementById("score-guide-btn");
+const scoreGuideBoxEl = document.getElementById("score-guide-box");
+const scoreStripContentEl = document.getElementById("score-strip-content");
 const coachIdleStateEl = document.getElementById("coach-idle-state");
 const coachIdleTextEl = document.getElementById("coach-idle-text");
 const praiseBoxEl = document.getElementById("praise-box");
 const coachCardEl = document.getElementById("coach-card");
-const coachBadgeEl = document.getElementById("coach-badge");
 const coachTierLabelEl = document.getElementById("coach-tier-label");
 const coachSourceLineEl = document.getElementById("coach-source-line");
 const coachTitleEl = document.getElementById("coach-title");
 const coachMessageEl = document.getElementById("coach-message");
+const coachRefutationWrapEl = document.getElementById("coach-refutation-wrap");
 const coachRefutationEl = document.getElementById("coach-refutation");
+const btnPreviewRefutation = document.getElementById("btn-preview-refutation");
 const btnTryAgain = document.getElementById("btn-try-again");
 const btnTier2 = document.getElementById("btn-tier2");
 const btnTier3 = document.getElementById("btn-tier3");
 const btnPlayAnyway = document.getElementById("btn-play-anyway");
+const qaThreadBoxEl = document.getElementById("qa-thread-box");
+const qaThreadTitleEl = document.getElementById("qa-thread-title");
+const qaThreadListEl = document.getElementById("qa-thread-list");
+const qaHistoryBarEl = document.getElementById("qa-history-bar");
+const qaHistoryChipsEl = document.getElementById("qa-history-chips");
+const qaDismissBtn = document.getElementById("qa-dismiss-btn");
+const qaQuick1Btn = document.getElementById("qa-quick-1");
+const qaQuick2Btn = document.getElementById("qa-quick-2");
+const askCoachForm = document.getElementById("ask-coach-form");
+const askCoachInput = document.getElementById("ask-coach-input");
+const askCoachBtn = document.getElementById("ask-coach-btn");
 
 const habitGamesPlayedEl = document.getElementById("habit-games-played");
 const habitRecordLabelEl = document.getElementById("habit-record-label");
@@ -307,6 +342,7 @@ function clearBoardCells() {
     cell.classList.remove(
       "last-move",
       "winning-cell",
+      "cell--ripple",
       "hint-danger",
       "hint-block",
       "hint-win",
@@ -319,6 +355,22 @@ function clearBoardCells() {
   colMarkersEl.querySelectorAll(".col-marker").forEach((marker) => {
     marker.classList.remove("suggested");
   });
+}
+
+function triggerRipple(row, col1Indexed) {
+  const cell = getCellElement(row, col1Indexed);
+  if (!cell) return;
+  cell.classList.remove("cell--ripple");
+  // Force reflow so rapid consecutive drops replay cleanly
+  void cell.offsetWidth;
+  cell.classList.add("cell--ripple");
+  cell.addEventListener(
+    "animationend",
+    () => {
+      cell.classList.remove("cell--ripple");
+    },
+    { once: true }
+  );
 }
 
 function renderDiscsFromGrid(grid, lastDrop, animateLast) {
@@ -351,6 +403,21 @@ function renderBoard(animateLast = false) {
 
   boardEl.classList.toggle("locked", state.locked || !!state.intervention);
   clearBoardCells();
+
+  if (state.intervention && state.liveRefutationActive) {
+    const seq = [
+      state.intervention.attemptedCol,
+      ...(state.intervention.evaluation.refutation_line || []),
+    ];
+    const shown = seq.slice(0, state.liveRefutationMovesShown);
+    const simStr = state.intervention.moveHistory + shown.join("");
+    const { grid, lastDrop } = simulateBoard(simStr);
+    renderDiscsFromGrid(grid, lastDrop, animateLast);
+    renderStatus();
+    renderHoverPreview();
+    return;
+  }
+
   renderDiscsFromGrid(state.board.grid, state.lastDrop, animateLast);
 
   if (state.intervention) {
@@ -395,6 +462,10 @@ function renderBoard(animateLast = false) {
   colMarkersEl.querySelectorAll(".col-marker").forEach((marker) => {
     marker.classList.toggle("suggested", suggestedCols.has(Number(marker.dataset.col)));
   });
+
+  if (animateLast && state.lastDrop) {
+    triggerRipple(state.lastDrop.row, state.lastDrop.col);
+  }
 
   renderStatus();
   renderHoverPreview();
@@ -473,6 +544,10 @@ function renderStatus() {
       statusDiscEl.classList.add(`p${b.winner}`);
       statusTextEl.textContent = `${playerName(b.winner)} (Bot) wins`;
     }
+    if (!state.winSoundPlayed && (b.winner === 1 || b.winner === 2) && window.SoundEngine) {
+      state.winSoundPlayed = true;
+      window.SoundEngine.playWinCadence();
+    }
     maybeFinalizeCompletedGame();
     return;
   }
@@ -510,8 +585,8 @@ function renderScrubber() {
   } else {
     const entry = rv.analysis.eval_timeline[rv.ply - 1];
     scrubberReadoutEl.textContent = `Move ${entry.ply} / ${total} | ${playerName(entry.player)} played Column ${entry.col}`;
-    scrubberQualityStampEl.textContent = entry.quality.toUpperCase();
-    scrubberQualityStampEl.className = `stamp ${entry.quality}`;
+    scrubberQualityStampEl.textContent = calmQualityLabel(entry.quality);
+    scrubberQualityStampEl.className = "stamp";
   }
 }
 
@@ -589,16 +664,18 @@ function renderReviewSummary() {
   reviewAccuracyEl.textContent = `${rv.analysis.accuracy_pct}%`;
   reviewQualityCountsEl.innerHTML = "";
   const counts = rv.analysis.quality_counts || {};
+  const strongCount = (counts.best || 0) + (counts.good || 0);
+  const keyCount = (counts.blunder || 0) + (counts.mistake || 0);
+  const noteCount = counts.inaccuracy || 0;
   const labels = [
-    ["best", "BEST"],
-    ["good", "GOOD"],
-    ["inaccuracy", "INACC"],
-    ["mistake", "MIST"],
-    ["blunder", "BLND"],
+    ["STRONG", strongCount],
+    ["KEY", keyCount],
+    ["NOTES", noteCount],
+    ["MOVES", rv.moveHistory.length],
   ];
-  for (const [key, shortLabel] of labels) {
+  for (const [shortLabel, val] of labels) {
     const div = document.createElement("div");
-    div.textContent = `${shortLabel}: ${counts[key] || 0}`;
+    div.textContent = `${shortLabel}: ${val}`;
     reviewQualityCountsEl.appendChild(div);
   }
 
@@ -651,10 +728,10 @@ function renderTurningPoints() {
     top.className = "tp-top";
     const title = document.createElement("span");
     title.className = "tp-title";
-    title.textContent = `Ply ${tp.ply}: ${CONCEPT_LABELS[tp.primary_concept] || tp.primary_concept}`;
+    title.textContent = `Move ${tp.ply}: ${CONCEPT_LABELS[tp.primary_concept] || tp.primary_concept}`;
     const badge = document.createElement("span");
-    badge.className = `stamp ${tp.quality}`;
-    badge.textContent = tp.quality.toUpperCase();
+    badge.className = "stamp";
+    badge.textContent = calmQualityLabel(tp.quality);
     top.appendChild(title);
     top.appendChild(badge);
 
@@ -705,7 +782,316 @@ function renderTurningPoints() {
   turningPointsBlockEl.classList.remove("hidden");
 }
 
+function renderMoveScoreStrip() {
+  if (!scoreStripContentEl) return;
+  if (state.coachingMode === "postgame") {
+    scoreStripContentEl.className = "score-strip-content mono muted-xs";
+    scoreStripContentEl.textContent = "Scores hidden in Post-Game Only mode.";
+    return;
+  }
+
+  if (state.intervention && state.intervention.evaluation && state.intervention.evaluation.score_summary) {
+    const ss = state.intervention.evaluation.score_summary;
+    const att = ss.played || {};
+    const best = ss.best || {};
+    const attOutcome = att.outcome === "win" ? "Winning position" : att.outcome === "draw" ? "Drawn position" : "Losing position";
+    const bestOutcome = best.outcome === "win" ? "Winning position" : best.outcome === "draw" ? "Drawn position" : "Losing position";
+    scoreStripContentEl.className = "score-strip-content mono";
+    scoreStripContentEl.innerHTML =
+      `<div class="score-compare-grid">` +
+      `<div class="score-compare-cell"><div class="score-compare-head">ATTEMPTED (COL ${ss.played_col}): ${att.formatted}</div><div class="score-compare-sub">${attOutcome}</div></div>` +
+      `<div class="score-compare-cell"><div class="score-compare-head">BEST POSSIBLE: ${best.formatted}</div><div class="score-compare-sub">${bestOutcome}</div></div>` +
+      `</div>`;
+    return;
+  }
+
+  if (state.lastScoreSummary) {
+    const ss = state.lastScoreSummary;
+    const p = ss.played || {};
+    scoreStripContentEl.className = "score-strip-content mono";
+    scoreStripContentEl.innerHTML =
+      `<div>LAST MOVE: COL ${ss.played_col} | SCORE ${p.formatted}</div>` +
+      `<div class="muted-xs">${p.plain_label || ""}</div>`;
+    return;
+  }
+
+  scoreStripContentEl.className = "score-strip-content mono muted-xs";
+  scoreStripContentEl.textContent = "Make a move to see the exact solver score.";
+}
+
+function cancelLiveRefutation() {
+  for (const id of state.liveRefutationTimers) {
+    clearTimeout(id);
+  }
+  state.liveRefutationTimers = [];
+  state.liveRefutationActive = false;
+  state.liveRefutationMovesShown = 0;
+  if (btnPreviewRefutation) {
+    btnPreviewRefutation.textContent = "Preview Refutation";
+  }
+}
+
+function playLiveRefutationPreview() {
+  if (!state.intervention) return;
+  const line = state.intervention.evaluation.refutation_line || [];
+  if (!line.length) return;
+  if (state.liveRefutationActive) {
+    cancelLiveRefutation();
+    renderBoard(false);
+    return;
+  }
+
+  cancelLiveRefutation();
+  state.liveRefutationActive = true;
+  state.liveRefutationMovesShown = 0;
+  if (btnPreviewRefutation) {
+    btnPreviewRefutation.textContent = "Reset Position";
+  }
+
+  const sequence = [state.intervention.attemptedCol, ...line];
+  sequence.forEach((_, stepIdx) => {
+    const timerId = setTimeout(() => {
+      state.liveRefutationMovesShown = stepIdx + 1;
+      if (window.SoundEngine) window.SoundEngine.playScrubTick();
+      renderBoard(true);
+    }, stepIdx * REFUTATION_STEP_MS);
+    state.liveRefutationTimers.push(timerId);
+  });
+}
+
+function getCurrentMoveNumber() {
+  return state.board && typeof state.board.move_history === "string"
+    ? state.board.move_history.length
+    : 0;
+}
+
+function formatQaMoveLabel(moveNum) {
+  return moveNum === 0 ? "START" : `MOVE ${moveNum}`;
+}
+
+function renderQaSection() {
+  if (state.intervention) {
+    qaQuick1Btn.textContent = `Why does Col ${state.intervention.attemptedCol} fail?`;
+    qaQuick1Btn.classList.remove("hidden");
+    if (state.intervention.tier >= 3) {
+      qaQuick2Btn.textContent = "Compare top columns";
+      qaQuick2Btn.classList.remove("hidden");
+    } else {
+      qaQuick2Btn.classList.add("hidden");
+    }
+  } else {
+    qaQuick1Btn.textContent = "Compare top columns";
+    qaQuick1Btn.classList.remove("hidden");
+    qaQuick2Btn.classList.add("hidden");
+  }
+
+  askCoachBtn.disabled = state.qaLoading;
+  if (!qaThreadBoxEl || !qaThreadListEl) return;
+
+  const currentMove = getCurrentMoveNumber();
+  const isArchived = state.viewingArchivedQaMove !== null;
+  const displayMove = isArchived ? state.viewingArchivedQaMove : currentMove;
+  const displayEntries = state.qaThreadsByMove[displayMove] || [];
+
+  // Render clickable per-move Q&A log boxes
+  if (qaHistoryBarEl && qaHistoryChipsEl) {
+    const savedMoves = Object.keys(state.qaThreadsByMove)
+      .map(Number)
+      .filter((m) => Array.isArray(state.qaThreadsByMove[m]) && state.qaThreadsByMove[m].length > 0)
+      .sort((a, b) => a - b);
+
+    if (savedMoves.length === 0) {
+      qaHistoryBarEl.classList.add("hidden");
+      qaHistoryChipsEl.innerHTML = "";
+    } else {
+      qaHistoryChipsEl.innerHTML = "";
+      for (const moveNum of savedMoves) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const isActive = moveNum === displayMove && (isArchived || displayEntries.length > 0);
+        btn.className = `qa-history-btn${isActive ? " active" : ""}`;
+        btn.textContent = formatQaMoveLabel(moveNum);
+        btn.setAttribute("aria-pressed", String(isActive));
+        btn.addEventListener("click", () => {
+          if (state.viewingArchivedQaMove === moveNum) {
+            state.viewingArchivedQaMove = null;
+          } else if (moveNum === currentMove && state.viewingArchivedQaMove === null) {
+            state.viewingArchivedQaMove = null;
+          } else {
+            state.viewingArchivedQaMove = moveNum;
+          }
+          renderQaSection();
+        });
+        qaHistoryChipsEl.appendChild(btn);
+      }
+
+      if (isArchived) {
+        const backBtn = document.createElement("button");
+        backBtn.type = "button";
+        backBtn.className = "qa-history-btn qa-history-btn--current";
+        backBtn.textContent = "CURRENT";
+        backBtn.addEventListener("click", () => {
+          state.viewingArchivedQaMove = null;
+          renderQaSection();
+        });
+        qaHistoryChipsEl.appendChild(backBtn);
+      }
+
+      qaHistoryBarEl.classList.remove("hidden");
+    }
+  }
+
+  const showLoading = !isArchived && state.qaLoading;
+  const hasEntries = displayEntries.length > 0 || showLoading;
+  if (!hasEntries) {
+    qaThreadBoxEl.classList.add("hidden");
+    qaThreadListEl.innerHTML = "";
+    return;
+  }
+
+  if (qaThreadTitleEl) {
+    qaThreadTitleEl.textContent = isArchived
+      ? `ARCHIVED Q&A / ${formatQaMoveLabel(displayMove)}`
+      : "COACH THREAD";
+  }
+  if (qaDismissBtn) {
+    qaDismissBtn.textContent = isArchived ? "CLOSE" : "CLEAR";
+    qaDismissBtn.setAttribute("aria-label", isArchived ? "Close archived thread" : "Clear thread");
+  }
+
+  qaThreadListEl.innerHTML = "";
+  for (const entry of displayEntries) {
+    const turn = document.createElement("div");
+    turn.className = "qa-turn";
+    const head = document.createElement("div");
+    head.className = "qa-turn-head";
+    const roleEl = document.createElement("span");
+    roleEl.className = `qa-turn-role mono${entry.role === "assistant" ? " coach" : ""}`;
+    roleEl.textContent = entry.role === "user" ? "YOU" : "COACH";
+    head.appendChild(roleEl);
+    if (entry.meta) {
+      const metaEl = document.createElement("span");
+      metaEl.className = "mono muted-xs";
+      metaEl.textContent = entry.meta;
+      head.appendChild(metaEl);
+    }
+    const body = document.createElement("p");
+    body.className = "qa-turn-body";
+    body.textContent = entry.content;
+    turn.appendChild(head);
+    turn.appendChild(body);
+    qaThreadListEl.appendChild(turn);
+  }
+
+  if (showLoading) {
+    const turn = document.createElement("div");
+    turn.className = "qa-turn";
+    const head = document.createElement("div");
+    head.className = "qa-turn-head";
+    const roleEl = document.createElement("span");
+    roleEl.className = "qa-turn-role mono coach";
+    roleEl.textContent = "COACH";
+    const metaEl = document.createElement("span");
+    metaEl.className = "mono muted-xs";
+    metaEl.textContent = "THINKING...";
+    head.appendChild(roleEl);
+    head.appendChild(metaEl);
+    const body = document.createElement("p");
+    body.className = "qa-turn-body loading";
+    body.textContent = "Checking the board...";
+    turn.appendChild(head);
+    turn.appendChild(body);
+    qaThreadListEl.appendChild(turn);
+  }
+
+  qaThreadBoxEl.classList.remove("hidden");
+  const scrollArea = qaThreadBoxEl.closest(".coach-scroll-area");
+  if (scrollArea) {
+    scrollArea.scrollTop = scrollArea.scrollHeight;
+  }
+}
+
+async function askCoachQuestion(questionText) {
+  const cleaned = (questionText || "").trim();
+  if (!cleaned) return;
+  if (state.qaAbortController) state.qaAbortController.abort();
+  const controller = new AbortController();
+  state.qaAbortController = controller;
+
+  state.viewingArchivedQaMove = null;
+  const targetMove = getCurrentMoveNumber();
+  const existing = state.qaThreadsByMove[targetMove] || [];
+  const historyToSend = existing.slice(-8).map((e) => ({
+    role: e.role,
+    content: e.content,
+  }));
+
+  const nextThread = existing.concat([{ role: "user", content: cleaned, meta: "" }]);
+  state.qaThreadsByMove[targetMove] = nextThread.slice(-12);
+
+  askCoachInput.value = "";
+  state.qaLoading = true;
+  renderQaSection();
+  renderModelIndicator(true);
+
+  const revealSolution = !(state.intervention && state.intervention.tier < 3);
+  const moveHistory = state.intervention
+    ? state.intervention.moveHistory
+    : state.board.move_history;
+  const attemptedCol = state.intervention ? state.intervention.attemptedCol : null;
+  const recentCoachNote =
+    state.intervention && state.intervention.evaluation
+      ? state.intervention.evaluation.hints[state.intervention.tier - 1].message
+      : state.lastBigPictureNote || state.lastPraise || null;
+
+  try {
+    const res = await apiPost(
+      "/api/ask-coach",
+      {
+        move_history: moveHistory,
+        question: cleaned,
+        attempted_col: attemptedCol,
+        reveal_solution: revealSolution,
+        conversation_history: historyToSend,
+        recent_coach_note: recentCoachNote,
+      },
+      controller.signal
+    );
+    if (controller.signal.aborted) return;
+    state.qaAbortController = null;
+    state.qaLoading = false;
+    const meta =
+      res.source === "llm"
+        ? `AI / ${(res.latency_ms / 1000).toFixed(1)}S`
+        : "INSTANT COACH";
+    const cur = state.qaThreadsByMove[targetMove] || [];
+    state.qaThreadsByMove[targetMove] = cur
+      .concat([{ role: "assistant", content: res.answer, meta }])
+      .slice(-12);
+    renderModelIndicator(false);
+    renderQaSection();
+  } catch (err) {
+    if (err.name === "AbortError") return;
+    state.qaAbortController = null;
+    state.qaLoading = false;
+    const cur = state.qaThreadsByMove[targetMove] || [];
+    state.qaThreadsByMove[targetMove] = cur
+      .concat([
+        {
+          role: "assistant",
+          content: err.message || "Unable to answer that question right now.",
+          meta: "INSTANT COACH",
+        },
+      ])
+      .slice(-12);
+    renderModelIndicator(false);
+    renderQaSection();
+  }
+}
+
 function renderCoachPane() {
+  renderMoveScoreStrip();
+  renderQaSection();
   if (!state.intervention) {
     coachCardEl.classList.add("hidden");
     coachIdleStateEl.classList.remove("hidden");
@@ -714,10 +1100,14 @@ function renderCoachPane() {
         "Post-Game Only mode active. Live pauses are muted and finished games auto-save to the Archive for review.";
     } else {
       coachIdleTextEl.textContent =
-        "Play a move. Strong moves flow uninterrupted; tactical blunders and opening mistakes pause here for guided coaching.";
+        "Play a move. Quiet opening and midgame moves flow uninterrupted with notes below; short forced tactics pause here.";
     }
-    if (state.lastPraise && state.coachingMode === "live") {
-      praiseBoxEl.textContent = state.lastPraise;
+    const noteText =
+      state.coachingMode === "live"
+        ? state.lastBigPictureNote || state.lastPraise
+        : null;
+    if (noteText) {
+      praiseBoxEl.textContent = noteText;
       praiseBoxEl.classList.remove("hidden");
     } else {
       praiseBoxEl.classList.add("hidden");
@@ -741,10 +1131,7 @@ function renderCoachPane() {
     guardrailNotes,
   } = state.intervention;
   const hint = evaluation.hints[tier - 1];
-  const quality = evaluation.quality;
 
-  coachBadgeEl.textContent = quality.toUpperCase();
-  coachBadgeEl.className = `stamp ${quality === "blunder" ? "solid" : quality}`;
   coachTierLabelEl.textContent = `TIER ${tier} / 3`;
   coachTitleEl.textContent = hint.title;
 
@@ -785,9 +1172,9 @@ function renderCoachPane() {
   if (tier === 3 && evaluation.refutation_line && evaluation.refutation_line.length > 0) {
     const seq = evaluation.refutation_line.map((c) => `Col ${c}`).join(" -> ");
     coachRefutationEl.textContent = `Refutation: ${seq}`;
-    coachRefutationEl.classList.remove("hidden");
+    coachRefutationWrapEl.classList.remove("hidden");
   } else {
-    coachRefutationEl.classList.add("hidden");
+    coachRefutationWrapEl.classList.add("hidden");
     coachRefutationEl.textContent = "";
   }
 
@@ -1011,6 +1398,9 @@ function cancelNarration() {
     state.detailsAbortController.abort();
     state.detailsAbortController = null;
   }
+  if (aiModelDotEl) {
+    renderModelIndicator(false);
+  }
 }
 
 function clearBotTimer() {
@@ -1085,6 +1475,7 @@ function playRefutationAnimation(idx) {
 function switchWorkspaceMode(targetMode) {
   if (state.mode === targetMode) return;
   cancelRefutationAnimation();
+  cancelLiveRefutation();
   cancelNarration();
   state.mode = targetMode;
 
@@ -1112,30 +1503,69 @@ function switchWorkspaceMode(targetMode) {
   }
 }
 
+function renderModelIndicator(isBusy = false) {
+  const s = state.llmStatus || {};
+  const modelName = s.model || "instant";
+  aiModelDotEl.classList.remove("hollow", "status-dot--busy");
+
+  if (!s.enabled) {
+    aiModelDotEl.classList.add("hollow");
+    aiModelIdEl.textContent = "INSTANT COACH";
+    aiModelStateEl.textContent = "PAUSED";
+    aiModelStatusEl.title = s.detail || "AI narration disabled";
+    return;
+  }
+
+  if (!s.reachable) {
+    aiModelDotEl.classList.add("hollow");
+    aiModelIdEl.textContent = modelName;
+    aiModelStateEl.textContent = "OFFLINE";
+    aiModelStatusEl.title = s.detail || "Model endpoint unreachable";
+    return;
+  }
+
+  if (!state.aiCoachEnabled) {
+    aiModelDotEl.classList.add("hollow");
+    aiModelIdEl.textContent = modelName;
+    aiModelStateEl.textContent = "PAUSED";
+    aiModelStatusEl.title = `Provider: ${s.provider} | Status: paused by toggle`;
+    return;
+  }
+
+  if (isBusy) {
+    aiModelDotEl.classList.add("status-dot--busy");
+    aiModelIdEl.textContent = modelName;
+    aiModelStateEl.textContent = "ACTIVE";
+  } else {
+    aiModelIdEl.textContent = modelName;
+    aiModelStateEl.textContent = "READY";
+  }
+  aiModelStatusEl.title = `Provider: ${s.provider} | Status: connected`;
+}
+
 async function loadLlmStatus() {
   try {
     const status = await apiGet("/api/llm/status");
     state.llmStatus = status;
     if (status.enabled && status.reachable) {
-      llmStatusDotEl.textContent = "\u25CF";
-      llmStatusTextEl.textContent = `${status.provider.toUpperCase()} READY`;
-      aiModelSublineEl.textContent = `Model: ${status.model}`;
       state.aiCoachEnabled = true;
       aiCoachToggle.checked = true;
     } else {
-      llmStatusDotEl.textContent = "\u25CB";
-      llmStatusTextEl.textContent = "INSTANT MODE";
-      aiModelSublineEl.textContent = status.detail || "LLM offline";
       state.aiCoachEnabled = false;
       aiCoachToggle.checked = false;
     }
   } catch {
-    llmStatusDotEl.textContent = "\u25CB";
-    llmStatusTextEl.textContent = "INSTANT MODE";
-    aiModelSublineEl.textContent = "LLM offline";
+    state.llmStatus = {
+      enabled: true,
+      reachable: false,
+      provider: "llm",
+      model: "unavailable",
+      detail: "Failed to check /api/llm/status",
+    };
     state.aiCoachEnabled = false;
     aiCoachToggle.checked = false;
   }
+  renderModelIndicator(false);
 }
 
 async function loadProfile() {
@@ -1281,10 +1711,12 @@ function scheduleBotMove() {
       });
       state.board = data.board;
       state.lastDrop = { row: data.drop_row, col: data.bot_col };
+      state.viewingArchivedQaMove = null;
       state.locked = false;
       if (window.SoundEngine) {
         window.SoundEngine.playPlaceDisc(botPlayer);
       }
+      renderCoachPane();
       renderBoard(true);
     } catch (err) {
       state.locked = false;
@@ -1312,6 +1744,7 @@ async function ensureDetailsLoaded() {
 
   iv.narratingDetails = true;
   renderCoachPane();
+  renderModelIndicator(true);
 
   if (state.detailsAbortController) state.detailsAbortController.abort();
   const controller = new AbortController();
@@ -1344,6 +1777,7 @@ async function ensureDetailsLoaded() {
     state.detailsAbortController = null;
     state.intervention.narratingDetails = false;
     state.intervention.detailsLoaded = true;
+    renderModelIndicator(false);
 
     if (res.source === "llm") {
       const t2Msg = res.hints[1].message;
@@ -1404,6 +1838,7 @@ async function requestTier1Narration(
   cancelNarration();
   const controller = new AbortController();
   state.tier1AbortController = controller;
+  renderModelIndicator(true);
 
   try {
     const res = await apiPost(
@@ -1430,6 +1865,7 @@ async function requestTier1Narration(
     }
 
     state.tier1AbortController = null;
+    renderModelIndicator(false);
     const t1Msg = res.hints[0].message;
     state.intervention.evaluation.hints[0].message = t1Msg;
     state.intervention.narratingTier1 = false;
@@ -1550,6 +1986,7 @@ async function submitUserMove(col, forcePlay = false) {
         priorAttemptsThisTurn,
       };
       state.board = data.board;
+      state.viewingArchivedQaMove = null;
       state.locked = false;
       if (window.SoundEngine) window.SoundEngine.playPauseTap();
       renderCoachPane();
@@ -1574,6 +2011,7 @@ async function submitUserMove(col, forcePlay = false) {
     state.intervention = null;
     state.triedColsThisTurn = [];
     state.turnNarrationCache.clear();
+    state.viewingArchivedQaMove = null;
     state.board = data.board;
     state.lastDrop = { row: data.drop_row, col: data.played_col };
 
@@ -1588,6 +2026,11 @@ async function submitUserMove(col, forcePlay = false) {
 
     state.lastPraise =
       state.coachingMode === "live" && data.evaluation ? data.evaluation.praise : null;
+    state.lastBigPictureNote =
+      state.coachingMode === "live"
+        ? data.big_picture_note || (data.evaluation ? data.evaluation.big_picture_note : null)
+        : null;
+    state.lastScoreSummary = data.score_summary || (data.evaluation ? data.evaluation.score_summary : null);
 
     state.locked = false;
     renderCoachPane();
@@ -1610,7 +2053,15 @@ function handleColumnClick(col) {
 
 async function startNewGame() {
   cancelNarration();
+  cancelLiveRefutation();
   clearBotTimer();
+  if (state.qaAbortController) {
+    state.qaAbortController.abort();
+    state.qaAbortController = null;
+  }
+  state.qaThreadsByMove = {};
+  state.viewingArchivedQaMove = null;
+  state.qaLoading = false;
   state.userPlayer = Number(sideSelect.value);
   state.difficulty = difficultySelect.value;
   state.coachingMode = modeSelect.value;
@@ -1618,6 +2069,8 @@ async function startNewGame() {
   state.intervention = null;
   state.lastDrop = null;
   state.lastPraise = null;
+  state.lastBigPictureNote = null;
+  state.lastScoreSummary = null;
   state.locked = false;
   state.sessionMistakes = [];
   state.triedColsThisTurn = [];
@@ -1627,6 +2080,7 @@ async function startNewGame() {
   state.sessionMistakesCount = 0;
   state.gameRecorded = false;
   state.gameSaved = false;
+  state.winSoundPlayed = false;
   renderCoachPane();
   renderHabitTracker();
 
@@ -1644,11 +2098,15 @@ async function startNewGame() {
 async function undoTurn() {
   if (state.locked) return;
   cancelNarration();
+  cancelLiveRefutation();
   clearBotTimer();
   state.intervention = null;
   state.triedColsThisTurn = [];
   state.turnNarrationCache.clear();
   state.lastPraise = null;
+  state.lastBigPictureNote = null;
+  state.lastScoreSummary = null;
+  state.viewingArchivedQaMove = null;
   renderCoachPane();
 
   let mh = state.board.move_history;
@@ -1661,13 +2119,21 @@ async function undoTurn() {
     mh = mh.slice(0, -1);
   }
 
+  for (const k of Object.keys(state.qaThreadsByMove)) {
+    if (Number(k) > mh.length) {
+      delete state.qaThreadsByMove[k];
+    }
+  }
+
   state.locked = true;
   try {
     state.board = await apiPost("/api/board-state", { move_history: mh });
     state.lastDrop = null;
     state.gameRecorded = false;
     state.gameSaved = false;
+    state.winSoundPlayed = false;
     state.locked = false;
+    renderCoachPane();
     renderBoard(false);
   } catch (err) {
     state.locked = false;
@@ -1709,6 +2175,7 @@ strictnessSelect.addEventListener("change", () => {
 });
 aiCoachToggle.addEventListener("change", () => {
   state.aiCoachEnabled = aiCoachToggle.checked;
+  renderModelIndicator(false);
 });
 sideSelect.addEventListener("change", startNewGame);
 
@@ -1722,8 +2189,16 @@ resetStatsBtn.addEventListener("click", async () => {
   }
 });
 
+if (scoreGuideBtn && scoreGuideBoxEl) {
+  scoreGuideBtn.addEventListener("click", () => {
+    const isHidden = scoreGuideBoxEl.classList.toggle("hidden");
+    scoreGuideBtn.setAttribute("aria-expanded", String(!isHidden));
+  });
+}
+
 btnTryAgain.addEventListener("click", () => {
   cancelNarration();
+  cancelLiveRefutation();
   state.intervention = null;
   renderCoachPane();
   renderBoard(false);
@@ -1731,6 +2206,7 @@ btnTryAgain.addEventListener("click", () => {
 
 btnTier2.addEventListener("click", () => {
   if (!state.intervention) return;
+  cancelLiveRefutation();
   state.intervention.tier = 2;
   renderBoard(false);
   renderCoachPane();
@@ -1739,6 +2215,7 @@ btnTier2.addEventListener("click", () => {
 
 btnTier3.addEventListener("click", () => {
   if (!state.intervention) return;
+  cancelLiveRefutation();
   state.intervention.tier = 3;
   renderBoard(false);
   renderCoachPane();
@@ -1748,11 +2225,48 @@ btnTier3.addEventListener("click", () => {
 btnPlayAnyway.addEventListener("click", () => {
   if (!state.intervention) return;
   cancelNarration();
+  cancelLiveRefutation();
   const col = state.intervention.attemptedCol;
   state.intervention = null;
   renderCoachPane();
   submitUserMove(col, true);
 });
+
+if (btnPreviewRefutation) {
+  btnPreviewRefutation.addEventListener("click", playLiveRefutationPreview);
+}
+
+if (askCoachForm) {
+  askCoachForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    askCoachQuestion(askCoachInput.value);
+  });
+}
+
+if (qaQuick1Btn) {
+  qaQuick1Btn.addEventListener("click", () => askCoachQuestion(qaQuick1Btn.textContent));
+}
+
+if (qaQuick2Btn) {
+  qaQuick2Btn.addEventListener("click", () => askCoachQuestion(qaQuick2Btn.textContent));
+}
+
+if (qaDismissBtn) {
+  qaDismissBtn.addEventListener("click", () => {
+    if (state.viewingArchivedQaMove !== null) {
+      state.viewingArchivedQaMove = null;
+      renderQaSection();
+      return;
+    }
+    if (state.qaAbortController) {
+      state.qaAbortController.abort();
+      state.qaAbortController = null;
+    }
+    state.qaLoading = false;
+    delete state.qaThreadsByMove[getCurrentMoveNumber()];
+    renderQaSection();
+  });
+}
 
 copyMovesBtn.addEventListener("click", async () => {
   const val = state.board.move_history;
