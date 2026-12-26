@@ -138,3 +138,57 @@ def test_analyze_game_full_sample(coach: Connect4Coach) -> None:
     for e1, e2 in zip(report["eval_timeline"], report_p2["eval_timeline"]):
         assert e1["p1_score"] == e2["p1_score"]
         assert e2["user_score"] == -e2["p1_score"]
+
+
+def test_zero_em_or_en_dashes_in_deterministic_hints(coach: Connect4Coach) -> None:
+    cases = [
+        ("172737", 7),
+        ("17273", 1),
+        ("2152737153", 4),
+        ("3157", 1),
+        ("", 1),
+        ("45", 5),
+    ]
+    for mh, col in cases:
+        ev = coach.evaluate_move(mh, col, strictness="strict")
+        assert "tactics_summary" in ev
+        assert "refutation_explanation" in ev["tactics_summary"]
+        for hint in ev["hints"]:
+            for field in (hint["title"], hint["message"]):
+                assert "\u2014" not in field, f"Em dash found in {field!r}"
+                assert "\u2013" not in field, f"En dash found in {field!r}"
+
+
+def test_fundamentals_skips_deep_positional_win_to_draw(
+    coach: Connect4Coach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend import coach as coach_module
+
+    monkeypatch.setattr(
+        coach_module, "_select_primary_concept", lambda _t: "deep_positional_drop"
+    )
+    # "45": best=[2] (+2, win), col 5 (0, draw)
+    ev_fund = coach.evaluate_move("45", 5, strictness="fundamentals")
+    assert ev_fund["quality"] == "mistake"
+    assert ev_fund["primary_concept"] == "deep_positional_drop"
+    assert ev_fund["should_intervene"] is False
+
+    ev_strict = coach.evaluate_move("45", 5, strictness="strict")
+    assert ev_strict["should_intervene"] is True
+
+
+def test_tier2_positional_highlights_never_leak_best_moves(coach: Connect4Coach) -> None:
+    cases = [
+        ("", 1),     # center_control / weak_edge_play
+        ("45", 5),   # missed_bottom_row_connection / unnecessary_vertical_stack
+        ("45", 7),   # weak_edge_play (-3 blunder vs +2 best)
+    ]
+    for mh, col in cases:
+        ev = coach.evaluate_move(mh, col, strictness="strict")
+        best_set = set(ev["best_moves"])
+        tier2 = ev["hints"][1]
+        assert tier2["suggested_cols"] == []
+        for hc in tier2["highlight_cells"]:
+            assert hc["col"] not in best_set, (
+                f"Tier 2 leaked best move col {hc['col']} for {mh!r} col {col} ({ev['primary_concept']})"
+            )

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,41 +9,77 @@
 <body>
   <div class="app-shell">
     <header class="app-header">
-      <div>
-        <h1>Connect 4 Coach</h1>
-        <p class="subtitle">Local exact-solver trainer with live Socratic coaching</p>
+      <div class="header-left">
+        <span class="wordmark">CONNECT 4 COACH</span>
+        <nav class="mode-tabs" role="tablist" aria-label="Workspace mode">
+          <button id="tab-play" class="mode-tab active" role="tab" aria-selected="true" type="button">PLAY</button>
+          <span class="tab-sep" aria-hidden="true">|</span>
+          <button id="tab-review" class="mode-tab" role="tab" aria-selected="false" type="button">REVIEW &amp; ARCHIVE</button>
+        </nav>
       </div>
-      <div id="status-bar" class="status-bar" aria-live="polite">
-        <span id="status-dot" class="status-dot p1"></span>
-        <span id="status-text">Your turn (Red)</span>
-        <span id="move-count" class="move-count">Moves: 0</span>
+      <div class="header-right">
+        <span id="llm-status-inline" class="header-status">
+          <span id="llm-status-dot" class="status-glyph" aria-hidden="true">o</span>
+          <span id="llm-status-text">CHECKING</span>
+        </span>
+        <span class="header-sep" aria-hidden="true">|</span>
+        <button id="sound-toggle-btn" class="header-btn" type="button">SOUND: ON</button>
+        <button id="theme-toggle-btn" class="header-btn" type="button">THEME: LIGHT</button>
       </div>
     </header>
 
-    <main class="workspace">
+    <main id="workspace" class="workspace mode-play">
+      <!-- SHARED BOARD STAGE (Column 1 in both Play and Review) -->
       <section class="board-stage" aria-label="Connect 4 board">
         <div class="board-grid-wrap">
           <div class="corner-spacer"></div>
-          <div id="col-headers" class="col-headers"></div>
+          <div id="col-markers" class="col-markers"></div>
 
           <div class="corner-spacer"></div>
-          <div id="col-markers" class="col-markers"></div>
+          <div id="col-headers" class="col-headers"></div>
 
           <div id="row-labels" class="row-labels"></div>
           <div id="board" class="board" role="grid" aria-label="7 by 6 Connect 4 grid"></div>
         </div>
-        <p class="board-tip">Click a column or press keys <kbd>1</kbd>&ndash;<kbd>7</kbd> to drop a disc.</p>
+
+        <div id="play-status-strip" class="board-status-strip">
+          <div class="status-inline">
+            <span id="status-disc" class="mini-disc p1" aria-hidden="true"></span>
+            <span id="status-text">Black (You) to move</span>
+            <span class="strip-sep" aria-hidden="true">|</span>
+            <span id="move-count" class="mono">Move 0</span>
+          </div>
+          <div id="game-over-actions" class="game-over-actions hidden">
+            <button id="review-this-game-btn" class="btn btn-primary btn-xs" type="button">Review Game</button>
+            <button id="copy-moves-btn" class="btn btn-secondary btn-xs" type="button">Copy Moves</button>
+          </div>
+        </div>
+        <p id="play-board-tip" class="board-tip mono">Keys 1-7 to drop | Click any column</p>
+
+        <div id="review-scrubber" class="scrubber-bar hidden">
+          <div class="scrubber-row">
+            <div class="scrubber-controls">
+              <button id="scrub-start-btn" class="btn btn-secondary btn-xs mono" type="button" title="Start (Home)">|&lt;</button>
+              <button id="scrub-prev-btn" class="btn btn-secondary btn-xs mono" type="button" title="Previous (Left Arrow)">&lt;</button>
+              <button id="scrub-next-btn" class="btn btn-secondary btn-xs mono" type="button" title="Next (Right Arrow)">&gt;</button>
+              <button id="scrub-end-btn" class="btn btn-secondary btn-xs mono" type="button" title="End (End)">&gt;|</button>
+            </div>
+            <span id="scrubber-quality-stamp" class="stamp hidden"></span>
+          </div>
+          <div id="scrubber-readout" class="scrubber-readout mono">Start position</div>
+          <p id="refutation-caption" class="refutation-caption mono hidden"></p>
+        </div>
       </section>
 
-      <aside class="side-panel">
-        <section class="card controls-card">
-          <h2>Game Settings</h2>
-
+      <!-- PLAY MODE PANES (Columns 2, 3, 4) -->
+      <section class="pane play-only" aria-label="Game Settings">
+        <div class="pane-header">GAME SETTINGS</div>
+        <div class="pane-body">
           <div class="control-group">
             <label for="side-select">Your Side</label>
             <select id="side-select">
-              <option value="1" selected>Play First (Red, Player 1)</option>
-              <option value="2">Play Second (Yellow, Player 2)</option>
+              <option value="1" selected>Play First (Black, P1)</option>
+              <option value="2">Play Second (White, P2)</option>
             </select>
           </div>
 
@@ -73,46 +109,177 @@
             </select>
           </div>
 
-          <div class="button-row">
-            <button id="new-game-btn" class="btn btn-primary" type="button">New Game</button>
-            <button id="undo-btn" class="btn btn-secondary" type="button">Undo Turn</button>
+          <div class="checkbox-block">
+            <label class="checkbox-label" for="ai-coach-toggle">
+              <input id="ai-coach-toggle" type="checkbox">
+              <span>AI Coach Narration</span>
+            </label>
+            <div id="ai-model-subline" class="mono muted-xs">Model: checking</div>
           </div>
-        </section>
 
-        <section id="praise-banner" class="card praise-banner hidden" aria-live="polite"></section>
-
-        <section id="coach-card" class="card coach-card hidden" aria-live="polite">
-          <div class="coach-header">
-            <span id="coach-badge" class="badge">BLUNDER</span>
-            <span id="coach-tier-label" class="tier-label">Tier 1 of 3</span>
+          <div class="pane-actions-bottom">
+            <button id="new-game-btn" class="btn btn-primary full-width" type="button">New Game</button>
+            <button id="undo-btn" class="btn btn-secondary full-width" type="button">Undo Turn</button>
           </div>
-          <h3 id="coach-title" class="coach-title"></h3>
-          <p id="coach-message" class="coach-message"></p>
-          <p id="coach-refutation" class="coach-refutation hidden"></p>
+        </div>
+      </section>
 
-          <div class="coach-actions">
-            <button id="btn-try-again" class="btn btn-primary" type="button">Try Another Move</button>
-            <button id="btn-tier2" class="btn btn-secondary" type="button">Visual Hint (Tier 2)</button>
-            <button id="btn-tier3" class="btn btn-secondary" type="button">Show Solution (Tier 3)</button>
-            <button id="btn-play-anyway" class="btn btn-ghost" type="button">Play It Anyway</button>
+      <section class="pane play-only" aria-label="Live Coach">
+        <div class="pane-header">LIVE COACH</div>
+        <div class="pane-body coach-pane-body">
+          <div id="coach-idle-state" class="coach-idle">
+            <div class="coach-idle-label mono">LIVE COACH READY</div>
+            <p id="coach-idle-text" class="coach-idle-text">
+              Play a move. Strong moves flow uninterrupted; tactical blunders and opening mistakes pause here for guided coaching.
+            </p>
+            <div id="praise-box" class="praise-box hidden" aria-live="polite"></div>
           </div>
-        </section>
 
-        <section id="postgame-card" class="card postgame-card hidden">
-          <h3>Game Complete</h3>
-          <p id="postgame-summary"></p>
-          <div class="move-string-box">
-            <label for="move-string-output">Move String</label>
-            <div class="copy-row">
-              <input id="move-string-output" type="text" readonly>
-              <button id="copy-moves-btn" class="btn btn-secondary" type="button">Copy</button>
+          <div id="coach-card" class="coach-card hidden" aria-live="polite">
+            <div class="coach-top-meta">
+              <span id="coach-badge" class="stamp solid">BLUNDER</span>
+              <span id="coach-tier-label" class="mono muted-xs">TIER 1 / 3</span>
+            </div>
+            <div id="coach-source-line" class="coach-source-line mono hidden"></div>
+            <div class="hairline"></div>
+
+            <h3 id="coach-title" class="coach-title"></h3>
+            <p id="coach-message" class="coach-message"></p>
+            <p id="coach-refutation" class="coach-refutation mono hidden"></p>
+
+            <div class="coach-actions">
+              <button id="btn-try-again" class="btn btn-primary full-width" type="button">Try Another Move</button>
+              <button id="btn-tier2" class="btn btn-secondary full-width" type="button">Visual Hint (Tier 2)</button>
+              <button id="btn-tier3" class="btn btn-secondary full-width" type="button">Show Solution (Tier 3)</button>
+              <button id="btn-play-anyway" class="btn btn-secondary full-width" type="button">Play It Anyway</button>
             </div>
           </div>
-        </section>
-      </aside>
+        </div>
+      </section>
+
+      <section class="pane play-only" aria-label="Habit Tracker and Recent Games">
+        <div class="pane-header">
+          <span>HABIT TRACKER</span>
+          <button id="reset-stats-btn" class="text-btn mono" type="button">RESET</button>
+        </div>
+        <div class="pane-body habit-archive-body">
+          <div class="stat-grid">
+            <div class="stat-cell">
+              <div class="stat-label mono">GAMES</div>
+              <div id="habit-games-played" class="stat-value mono">0</div>
+            </div>
+            <div class="stat-cell">
+              <div id="habit-record-label" class="stat-label mono">CLUB W-L-D</div>
+              <div id="habit-record-value" class="stat-value mono">0-0-0</div>
+            </div>
+          </div>
+
+          <div class="sub-label mono">TOP WEAKNESSES</div>
+          <ul id="habit-weakness-list" class="mono-list">
+            <li class="list-empty">No mistakes recorded yet.</li>
+          </ul>
+
+          <div class="hairline section-gap"></div>
+
+          <div class="sub-header-row">
+            <span class="sub-label mono">RECENT GAMES</span>
+            <button id="view-all-games-btn" class="text-btn mono hidden" type="button">VIEW ALL</button>
+          </div>
+          <ul id="recent-games-list" class="recent-games-list">
+            <li class="list-empty">No saved games yet.</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- REVIEW & ARCHIVE PANES (Columns 2, 3) -->
+      <section class="pane review-only hidden" aria-label="Analysis and Turning Points">
+        <div class="pane-header">ANALYSIS &amp; TURNING POINTS</div>
+        <div class="pane-body review-analysis-body">
+          <div id="review-empty-state" class="coach-idle">
+            <div class="coach-idle-label mono">NO GAME LOADED</div>
+            <p class="coach-idle-text">
+              Import a move sequence or select a saved game from the archive to inspect its evaluation chart and turning points.
+            </p>
+          </div>
+
+          <div id="review-summary-block" class="hidden">
+            <div class="review-metrics-row">
+              <div class="review-acc-box">
+                <div class="stat-label mono">ACCURACY</div>
+                <div id="review-accuracy" class="review-accuracy mono">0%</div>
+              </div>
+              <div id="review-quality-counts" class="quality-mono-grid mono"></div>
+            </div>
+
+            <div class="debrief-box">
+              <div class="debrief-meta">
+                <span id="debrief-headline" class="debrief-headline">Post-Game Coaching Focus</span>
+                <span id="review-debrief-source" class="mono muted-xs"></span>
+              </div>
+              <p id="debrief-summary" class="debrief-text"></p>
+              <p id="debrief-drill" class="debrief-drill hidden"></p>
+            </div>
+          </div>
+
+          <div id="eval-chart-block" class="chart-block hidden">
+            <div class="sub-header-row">
+              <span class="sub-label mono">EVALUATION (BLACK P1 VIEW)</span>
+              <span class="muted-xs mono">Click node to jump</span>
+            </div>
+            <svg id="eval-chart" class="eval-chart" viewBox="0 0 380 128" role="img" aria-label="Monochrome evaluation chart"></svg>
+          </div>
+
+          <div id="turning-points-block" class="turning-points-block hidden">
+            <div class="sub-label mono">TOP TURNING POINTS</div>
+            <div id="turning-points-list" class="turning-points-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane review-only hidden" aria-label="Archive and Importer">
+        <div class="pane-header">
+          <span>ARCHIVE &amp; IMPORTER</span>
+          <button id="back-to-play-btn" class="text-btn mono" type="button">BACK TO PLAY</button>
+        </div>
+        <div class="pane-body archive-pane-body">
+          <div class="importer-section">
+            <div class="sub-label mono">IMPORT MOVE STRING</div>
+            <div class="control-group compact">
+              <input id="import-moves-input" class="mono" type="text" placeholder="e.g. 4435214...">
+            </div>
+            <div class="control-group compact">
+              <input id="import-label-input" type="text" placeholder="Optional label">
+            </div>
+            <div class="control-group compact">
+              <select id="import-side-select">
+                <option value="1" selected>Perspective: Black (P1)</option>
+                <option value="2">Perspective: White (P2)</option>
+              </select>
+            </div>
+            <div class="btn-row-2">
+              <button id="analyze-game-btn" class="btn btn-primary" type="button">Analyze</button>
+              <button id="save-import-btn" class="btn btn-secondary" type="button">Save to Archive</button>
+            </div>
+            <p class="helper-note mono">Digits 1-7 left to right.</p>
+            <p id="import-error" class="import-error hidden" role="alert"></p>
+            <p id="import-status" class="import-status hidden" aria-live="polite"></p>
+          </div>
+
+          <div class="hairline section-gap"></div>
+
+          <div class="archive-section">
+            <div class="sub-header-row">
+              <span class="sub-label mono">SAVED GAMES</span>
+              <span id="archive-count" class="mono muted-xs">0</span>
+            </div>
+            <div id="archive-list" class="archive-list"></div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
+  <script src="/static/sound.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

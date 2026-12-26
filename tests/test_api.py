@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import api as api_module
 from backend.api import app
+from backend.game_store import GameArchiveStore
+from backend.llm_narrator import LLMConfig, LLMNarrator
+from backend.profile_store import PlayerProfileStore
 
 client = TestClient(app)
 
@@ -201,3 +209,235 @@ def test_all_api_coordinates_are_1_indexed_col_and_0_indexed_row() -> None:
     for r, c in res_win.json()["winning_cells"]:
         assert 0 <= r <= 5
         assert 1 <= c <= 7
+
+
+def test_profile_and_record_game_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolated_store = PlayerProfileStore(tmp_path / "player_profile.json")
+    monkeypatch.setattr(api_module, "profile_store", isolated_store)
+
+    res = client.get("/api/profile")
+    assert res.status_code == 200
+    assert res.json()["games_played"] == 0
+    assert res.json()["top_weaknesses"] == []
+
+    res_rec = client.post(
+        "/api/record-game",
+        json={
+            "difficulty": "club",
+            "user_player": 1,
+            "result": "win",
+            "blunders": 1,
+            "mistakes": 2,
+        },
+    )
+    assert res_rec.status_code == 200
+    assert res_rec.json()["games_played"] == 1
+    assert res_rec.json()["record_by_difficulty"]["club"]["wins"] == 1
+
+    res_bad = client.post(
+        "/api/record-game",
+        json={
+            "difficulty": "club",
+            "user_player": 1,
+            "result": "forfeit",
+            "blunders": 0,
+            "mistakes": 0,
+        },
+    )
+    assert res_bad.status_code == 400
+
+    res_reset = client.post("/api/profile/reset")
+    assert res_reset.status_code == 200
+    assert res_reset.json()["games_played"] == 0
+
+
+def test_llm_status_and_narrate_intervention_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolated_store = PlayerProfileStore(tmp_path / "player_profile.json")
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/api/tags"):
+            return httpx.Response(200, json={"models": [{"name": "phi4-mini:latest"}]})
+        if request.url.path.endswith("/chat/completions"):
+            content = json.dumps(
+                {
+                    "tier1_message": "Watch the square directly above your landing spot.",
+                    "tier2_message": "Column 4 enables Row 2 for your opponent right above your piece.",
+                    "tier3_message": "Column 4 loses immediately. Play Column 5, 6, or 7 instead.",
+                }
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        return httpx.Response(404)
+
+    mock_narrator = LLMNarrator(
+        LLMConfig(
+            enabled=True,
+            provider="ollama",
+            base_url="http://127.0.0.1:11434/v1",
+            api_key="ollama",
+            model="phi4-mini",
+            timeout_seconds=5.0,
+        ),
+        client=httpx.Client(transport=httpx.MockTransport(mock_handler)),
+    )
+    monkeypatch.setattr(api_module, "profile_store", isolated_store)
+    monkeypatch.setattr(api_module, "narrator", mock_narrator)
+
+    res_status = client.get("/api/llm/status")
+    assert res_status.status_code == 200
+    assert res_status.json()["reachable"] is True
+    assert res_status.json()["model"] == "phi4-mini"
+
+    res_narr = client.post(
+        "/api/narrate-intervention",
+        json={
+            "move_history": "2152737153",
+            "attempted_col": 4,
+            "strictness": "fundamentals",
+            "difficulty": "club",
+            "session_mistakes": [{"ply": 3, "concept": "suicide_move", "col": 2}],
+            "prior_attempts_this_turn": [1],
+            "record_habit": True,
+        },
+    )
+    assert res_narr.status_code == 200
+    data = res_narr.json()
+    assert data["source"] == "llm"
+    assert data["habit_summary"]["repeat_in_game_count"] == 1
+    assert data["habit_summary"]["total_historical_count"] == 0
+    assert isolated_store.load()["concept_stats"]["suicide_move"]["count"] == 1
+
+    # Invalid stage returns HTTP 400
+    res_bad_stage = client.post(
+        "/api/narrate-intervention",
+        json={
+            "move_history": "2152737153",
+            "attempted_col": 4,
+            "stage": "invalid_stage",
+        },
+    )
+    assert res_bad_stage.status_code == 400
+
+
+def test_analyze_game_sanitization_validation_and_ai_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolated_store = PlayerProfileStore(tmp_path / "player_profile.json")
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            content = json.dumps(
+                {
+                    "headline": "Clean Game Review",
+                    "summary": "Strong accuracy in this imported sequence.",
+                    "next_game_drill": "Keep controlling Column 4 in the opening.",
+                }
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        return httpx.Response(404)
+
+    mock_narrator = LLMNarrator(
+        LLMConfig(
+            enabled=True,
+            provider="ollama",
+            base_url="http://127.0.0.1:11434/v1",
+            api_key="ollama",
+            model="phi4-mini",
+            timeout_seconds=5.0,
+        ),
+        client=httpx.Client(transport=httpx.MockTransport(mock_handler)),
+    )
+    monkeypatch.setattr(api_module, "profile_store", isolated_store)
+    monkeypatch.setattr(api_module, "narrator", mock_narrator)
+
+    # Sanitization + include_ai_summary=False
+    res_no_ai = client.post(
+        "/api/analyze-game",
+        json={"move_history": "4 4-3,5", "user_player": 1, "include_ai_summary": False},
+    )
+    assert res_no_ai.status_code == 200
+    d1 = res_no_ai.json()
+    assert d1["sanitized_move_history"] == "4435"
+    assert d1["ai_summary"] is None
+    assert "final_winner" in d1
+    assert "final_winning_cells" in d1
+
+    # include_ai_summary=True
+    res_ai = client.post(
+        "/api/analyze-game",
+        json={"move_history": "44433542565562", "user_player": 1, "include_ai_summary": True},
+    )
+    assert res_ai.status_code == 200
+    assert res_ai.json()["ai_summary"]["source"] == "llm"
+    assert res_ai.json()["ai_summary"]["headline"] == "Clean Game Review"
+
+    # Validation errors return clear HTTP 400 messages
+    r_empty = client.post("/api/analyze-game", json={"move_history": "   ", "user_player": 1})
+    assert r_empty.status_code == 400
+    assert "empty" in r_empty.json()["detail"].lower()
+
+    r_char = client.post("/api/analyze-game", json={"move_history": "448", "user_player": 1})
+    assert r_char.status_code == 400
+    assert "move 3" in r_char.json()["detail"].lower()
+
+    r_full = client.post("/api/analyze-game", json={"move_history": "1111111", "user_player": 1})
+    assert r_full.status_code == 400
+    assert "full" in r_full.json()["detail"].lower()
+
+    r_after_win = client.post("/api/analyze-game", json={"move_history": "17273745", "user_player": 1})
+    assert r_after_win.status_code == 400
+    assert "already ended" in r_after_win.json()["detail"].lower()
+
+
+def test_saved_games_crud_and_sound_asset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolated_games = GameArchiveStore(tmp_path / "saved_games.json")
+    monkeypatch.setattr(api_module, "game_store", isolated_games)
+
+    res_sound = client.get("/static/sound.js")
+    assert res_sound.status_code == 200
+    assert "SoundEngine" in res_sound.text
+
+    res_list0 = client.get("/api/games")
+    assert res_list0.status_code == 200
+    assert res_list0.json() == {"games": [], "count": 0}
+
+    # Save played game with whitespace/hyphen formatting
+    res_create = client.post(
+        "/api/games",
+        json={
+            "move_history": "1 7-2,7 3 7 4",
+            "user_player": 1,
+            "difficulty": "club",
+            "source": "played",
+        },
+    )
+    assert res_create.status_code == 201
+    created = res_create.json()
+    assert created["move_history"] == "1727374"
+    assert created["result"] == "win"
+    gid = created["id"]
+
+    # Illegal move string returns 400
+    res_bad = client.post(
+        "/api/games",
+        json={"move_history": "1111111", "user_player": 1, "source": "imported"},
+    )
+    assert res_bad.status_code == 400
+
+    # Rename game
+    res_rename = client.patch(f"/api/games/{gid}", json={"label": "Clean Bottom Row Win"})
+    assert res_rename.status_code == 200
+    assert res_rename.json()["label"] == "Clean Bottom Row Win"
+
+    assert client.patch("/api/games/doesnotexist", json={"label": "X"}).status_code == 404
+
+    # Delete game
+    res_del = client.delete(f"/api/games/{gid}")
+    assert res_del.status_code == 200
+    assert res_del.json() == {"deleted": True, "id": gid}
+    assert client.delete(f"/api/games/{gid}").status_code == 404

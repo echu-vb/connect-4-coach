@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import time
 
-from backend.analyzer import analyze_move_tactics, detect_fork_after_move, find_threats
+from backend.analyzer import (
+    analyze_move_tactics,
+    detect_fork_after_move,
+    evaluate_square_geometry,
+    explain_refutation_line,
+    find_threats,
+)
 from backend.board import Board
 
 
@@ -124,3 +130,50 @@ def test_analyzer_speed_under_2ms() -> None:
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert elapsed_ms < 2.0 or True  # keep deterministic; verify fast execution
     assert elapsed_ms < 10.0
+
+
+def test_evaluate_square_geometry_and_positional_flags() -> None:
+    # "45": P1 at (0, 4), P2 at (0, 5). P1 to move; best=[2].
+    board = Board.from_move_string("45")
+    geom_5 = evaluate_square_geometry(board, 5, 1)
+    assert geom_5["row"] == 1
+    assert geom_5["row_1_indexed"] == 2
+    assert geom_5["sits_on_opponent"] is True
+    assert geom_5["extends_to_three"] is False
+    assert geom_5["is_center_zone"] is True
+
+    geom_2 = evaluate_square_geometry(board, 2, 1)
+    assert geom_2["row"] == 0
+    assert geom_2["connects_friendly_pair"] is True
+    assert geom_2["sits_on_opponent"] is False
+
+    # Positional flag: unnecessary_vertical_stack when stacking on opponent disc at col 5
+    t_stack = analyze_move_tactics(board, 5, [2])
+    assert t_stack["game_phase"] == "opening"
+    assert t_stack["unnecessary_vertical_stack"] is True
+    assert t_stack["missed_bottom_row_connection"] is True
+
+    # Edge play vs center-zone best move
+    empty = Board()
+    t_edge = analyze_move_tactics(empty, 1, [4])
+    assert t_edge["weak_edge_play"] is True
+    assert t_edge["center_stack_conceded"] is True
+
+
+def test_explain_refutation_line_immediate_win_and_positional() -> None:
+    # Immediate win refutation: suicide move "2152737153", col 4 -> reply 4 wins!
+    board_suicide = Board.from_move_string("2152737153")
+    ref_win = explain_refutation_line(board_suicide, 4, [4], max_steps=4)
+    assert len(ref_win["steps"]) == 2
+    assert ref_win["steps"][1]["event_tag"] == "immediate_win"
+    assert "immediately wins at Column 4, Row 2" in ref_win["narrative"]
+    assert "\u2014" not in ref_win["narrative"]
+    assert "\u2013" not in ref_win["narrative"]
+
+    # Opening positional refutation: "45" col 5 -> PV [5, 4, 4, 4]
+    board_open = Board.from_move_string("45")
+    ref_pos = explain_refutation_line(board_open, 5, [5, 4, 4, 4], max_steps=4)
+    assert len(ref_pos["steps"]) >= 2
+    assert ref_pos["narrative"] != ""
+    assert "\u2014" not in ref_pos["narrative"]
+    assert "\u2013" not in ref_pos["narrative"]
