@@ -4,12 +4,9 @@ A local Connect 4 training studio built on a **neuro-symbolic architecture**. It
 
 Play against a 4-tier calibrated bot ladder, receive progressive 3-tier hints on short tactical errors, ask follow-up questions grounded in a full board snapshot, and review played or imported games with an interactive SVG evaluation chart and animated refutation playback.
 
-<!-- Screenshot slots: add images under docs/screenshots/ and uncomment below -->
-<!--
 ![Play Mode Dark Theme](docs/screenshots/play-dark.png)
 ![Live Coaching & Grounded Q&A](docs/screenshots/live-qa.png)
 ![Review & Archive Workspace](docs/screenshots/review-archive.png)
--->
 
 ## Why Neuro-Symbolic
 
