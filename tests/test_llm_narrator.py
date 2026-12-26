@@ -411,3 +411,182 @@ def test_narrate_postgame_summary_happy_path_guardrail_and_timeout() -> None:
     ).narrate_postgame_summary(game_analysis, profile_summary, 1)
     assert res_to["source"] == "fallback"
     assert "timed out" in res_to["fallback_reason"].lower()
+
+
+def test_jargon_parity_and_false_immediate_tactic_guardrails(sample_eval: dict) -> None:
+    # 1. banned_jargon
+    jargon_reply = json.dumps(
+        {"tier1_message": "Your evaluation drops on this ply, creating zugzwang."}
+    )
+    res_j = LLMNarrator(_config(), client=_mock_client(jargon_reply)).narrate_intervention(
+        sample_eval, 4, 0, {"should_mention_habit": False}, "2152737153", stage="tier1"
+    )
+    assert res_j["hints"][0]["message"] == sample_eval["hints"][0]["message"]
+    assert any("banned_jargon" in n for n in res_j["guardrail_notes"])
+
+    # 2. misleading_parity
+    parity_reply = json.dumps(
+        {"tier1_message": "Focus on odd row parity instead of playing there."}
+    )
+    res_p = LLMNarrator(_config(), client=_mock_client(parity_reply)).narrate_intervention(
+        sample_eval, 4, 0, {"should_mention_habit": False}, "2152737153", stage="tier1"
+    )
+    assert res_p["hints"][0]["message"] == sample_eval["hints"][0]["message"]
+    assert any("misleading_parity" in n for n in res_p["guardrail_notes"])
+
+    # 3. false_immediate_tactic on deep_positional_drop
+    deep_eval = dict(sample_eval)
+    deep_eval["primary_concept"] = "deep_positional_drop"
+    fake_tac_reply = json.dumps(
+        {
+            "tier1_message": "Your opponent has an immediate win next turn.",
+            "tier2_message": "They threaten four-in-a-row right away.",
+            "tier3_message": "Play Column 5, 6, or 7 to keep a stronger position.",
+        }
+    )
+    res_t = LLMNarrator(_config(), client=_mock_client(fake_tac_reply)).narrate_intervention(
+        deep_eval, 4, 0, {"should_mention_habit": False}, "2152737153", stage="all"
+    )
+    assert res_t["hints"][0]["message"] == deep_eval["hints"][0]["message"]
+    assert res_t["hints"][1]["message"] == deep_eval["hints"][1]["message"]
+    assert any("tier1_message: false_immediate_tactic" in n for n in res_t["guardrail_notes"])
+    assert any("tier2_message: false_immediate_tactic" in n for n in res_t["guardrail_notes"])
+
+
+def test_answer_coach_question_happy_guardrails_and_fallback() -> None:
+    qa_context = {
+        "is_terminal": False,
+        "current_player": "Black (Player 1)",
+        "move_number": 3,
+        "game_phase": "opening",
+        "active_threats": {"you": [], "opponent": []},
+        "best_score_desc": {"plain_label": "Long-term winning edge (20 moves out)"},
+        "best_moves": [4],
+        "analyzed_columns": [
+            {
+                "col": 5,
+                "row_1_indexed": 1,
+                "score": -2,
+                "score_label": "Long-term edge for opponent (20 moves out)",
+                "horizon": "long",
+                "tactical_flags": {},
+                "geometry": {"blocked_on_one_side": True},
+                "refutation_narrative": "If you drop in Column 5, your opponent replies in Column 4.",
+            }
+        ],
+    }
+
+    # Happy path
+    ok_reply = json.dumps(
+        {"answer": "Column 5 leaves your bottom-row pair capped on the left at Column 3."}
+    )
+    res_ok = LLMNarrator(_config(), client=_mock_client(ok_reply)).answer_coach_question(
+        "Why is column 5 worse?", qa_context, reveal_solution=False, mentioned_cols=[5]
+    )
+    assert res_ok["source"] == "llm"
+    assert res_ok["referenced_cols"] == [5]
+    assert "Column 3" in res_ok["answer"]
+
+    # Banned jargon guardrail -> deterministic fallback
+    jargon_reply = json.dumps({"answer": "Your evaluation drops on this ply."})
+    res_j = LLMNarrator(_config(), client=_mock_client(jargon_reply)).answer_coach_question(
+        "Why is column 5 worse?", qa_context, reveal_solution=False, mentioned_cols=[5]
+    )
+    assert res_j["source"] == "fallback"
+    assert any("banned_jargon" in n for n in res_j["guardrail_notes"])
+
+    # Anti-leak guardrail when reveal_solution=False
+    leak_reply = json.dumps({"answer": "Skip Column 5 and play Column 4 instead."})
+    res_l = LLMNarrator(_config(), client=_mock_client(leak_reply)).answer_coach_question(
+        "Why is column 5 worse?", qa_context, reveal_solution=False, mentioned_cols=[5]
+    )
+    assert res_l["source"] == "fallback"
+    assert any("leaked" in n for n in res_l["guardrail_notes"])
+
+    # Timeout fallback
+    def timeout_handler(_req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timeout")
+
+    res_to = LLMNarrator(
+        _config(), client=httpx.Client(transport=httpx.MockTransport(timeout_handler))
+    ).answer_coach_question("Why column 5?", qa_context, reveal_solution=True, mentioned_cols=[5])
+    assert res_to["source"] == "fallback"
+    assert "Column 5" in res_to["answer"]
+
+
+def test_answer_coach_question_multiturn_history_and_recent_note() -> None:
+    captured_bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        content = json.dumps(
+            {"answer": "Those open squares complete the horizontal pair in Column 5."}
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    history = [
+        {"role": "user", "content": "How does Column 5 link up?"},
+        {"role": "assistant", "content": "Column 5 builds a 2-in-a-row pair."},
+    ]
+    qa_context = {
+        "is_terminal": False,
+        "current_player": "Black (Player 1)",
+        "move_number": 13,
+        "game_phase": "midgame",
+        "active_threats": {"you": [], "opponent": []},
+        "best_score_desc": {"plain_label": "Long-term winning edge"},
+        "best_moves": [5],
+        "board_snapshot": {
+            "black_discs": ["Col 4, Row 3"],
+            "white_discs": ["Col 4, Row 6"],
+            "next_landing_by_col": {"Col 4": "FULL", "Col 5": "Row 3"},
+            "existing_lines": {"black": [], "white": []},
+            "ascii_grid": "R6: . . . W . . .",
+        },
+        "analyzed_columns": [
+            {
+                "col": 5,
+                "row_1_indexed": 3,
+                "score": 1,
+                "score_label": "Long-term winning edge",
+                "horizon": "long",
+                "tactical_flags": {},
+                "geometry": {"connects_friendly_pair": True},
+                "line_details": {
+                    "active_axes": [
+                        {
+                            "direction": "horizontal",
+                            "friendly_count": 2,
+                            "linked_discs": ["Col 4, Row 3"],
+                            "open_squares": ["Col 3, Row 3", "Col 6, Row 3"],
+                            "creates_winning_threat": False,
+                        }
+                    ],
+                    "new_winning_threats": [],
+                    "blocks_opponent_threats": [],
+                    "opponent_reply_reason": "general positional reply",
+                },
+                "refutation_narrative": "",
+            }
+        ],
+    }
+
+    res = LLMNarrator(
+        _config(), client=httpx.Client(transport=httpx.MockTransport(handler))
+    ).answer_coach_question(
+        "Which exact squares do I need next?",
+        qa_context,
+        reveal_solution=True,
+        mentioned_cols=[5],
+        conversation_history=history,
+        recent_coach_note="Board balance is close.",
+    )
+    assert res["source"] == "llm"
+    assert len(captured_bodies) == 1
+    msgs = captured_bodies[0]["messages"]
+    assert msgs[0]["role"] == "system"
+    assert msgs[1] == {"role": "user", "content": "How does Column 5 link up?"}
+    assert msgs[2] == {"role": "assistant", "content": "Column 5 builds a 2-in-a-row pair."}
+    user_payload = json.loads(msgs[3]["content"])
+    assert user_payload["recent_coach_note"] == "Board balance is close."
+    assert user_payload["position"]["board_snapshot"]["next_landing_by_col"]["Col 4"] == "FULL"

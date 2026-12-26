@@ -12,20 +12,28 @@ from typing import Any
 
 from backend.analyzer import (
     analyze_move_tactics,
+    build_big_picture_note,
     detect_fork_after_move,
     explain_refutation_line,
     find_threats,
 )
 from backend.board import Board
-from backend.solver_bridge import SolverBridge
+from backend.solver_bridge import SolverBridge, describe_solver_score
 
-CONCRETE_CONCEPTS: frozenset[str] = frozenset(
+FUNDAMENTALS_INTERVENTION_CONCEPTS: frozenset[str] = frozenset(
     {
         "missed_immediate_win",
         "missed_mandatory_block",
         "suicide_move",
         "allows_opponent_fork",
         "missed_fork",
+        "missed_short_win",
+        "short_horizon_loss",
+    }
+)
+
+CONCRETE_CONCEPTS: frozenset[str] = FUNDAMENTALS_INTERVENTION_CONCEPTS | frozenset(
+    {
         "center_control",
         "center_stack_conceded",
         "missed_bottom_row_connection",
@@ -56,7 +64,11 @@ def _fmt_cols(cols: list[int]) -> str:
     return ", ".join(f"Column {c}" for c in unique[:-1]) + f", or Column {unique[-1]}"
 
 
-def _select_primary_concept(tactics: dict[str, Any]) -> str:
+def _select_primary_concept(
+    tactics: dict[str, Any],
+    best_desc: dict[str, Any] | None = None,
+    played_desc: dict[str, Any] | None = None,
+) -> str:
     if tactics["missed_immediate_win"]:
         return "missed_immediate_win"
     if tactics["missed_mandatory_block"]:
@@ -67,6 +79,26 @@ def _select_primary_concept(tactics: dict[str, Any]) -> str:
         return "allows_opponent_fork"
     if tactics["missed_fork"]:
         return "missed_fork"
+    if best_desc is not None and played_desc is not None:
+        best_mte = best_desc.get("moves_to_end")
+        played_mte = played_desc.get("moves_to_end")
+        if (
+            best_desc.get("outcome") == "win"
+            and best_mte is not None
+            and best_mte <= 5
+            and played_desc.get("outcome") in ("draw", "loss")
+        ):
+            return "missed_short_win"
+        if (
+            played_desc.get("outcome") == "loss"
+            and played_mte is not None
+            and played_mte <= 5
+            and (
+                best_desc.get("outcome") in ("win", "draw")
+                or (best_mte is not None and best_mte >= played_mte + 4)
+            )
+        ):
+            return "short_horizon_loss"
     if tactics["center_control_neglected"]:
         return "center_control"
     if tactics["center_stack_conceded"]:
@@ -143,8 +175,7 @@ _FOCUS_RECOMMENDATIONS: dict[str, str] = {
         "Prefer squares that connect your own discs and keep more winning lines open."
     ),
     "deep_positional_drop": (
-        "Focus on long-term threat geometry and odd-even parity: as Player 1, favor odd rows (Row 1, Row 3, Row 5); "
-        "as Player 2, favor even rows (Row 2, Row 4, Row 6)."
+        "Focus on challenging your opponent's active diagonals and center space before their threats build over multiple turns."
     ),
 }
 
@@ -301,8 +332,52 @@ class Connect4Coach:
                 f"Column {played_col} misses that chance.{ref_suffix}"
             )
 
+        elif concept == "missed_short_win":
+            best_mte = describe_solver_score(analysis.get("best_score"), len(board.move_history)).get("moves_to_end")
+            horizon_phrase = f"in {best_mte} moves" if best_mte else "within a few moves"
+            tier1_title = "Forced Win Within Reach"
+            tier1_msg = (
+                f"You have a forced winning sequence {horizon_phrase}, and Column {played_col} lets it slip away. "
+                "Look closely at the forcing moves that create immediate threats."
+            )
+            tier2_title = "Check Your Forcing Moves"
+            if refutation_line:
+                tier2_msg = (
+                    f"After Column {played_col}, your opponent answers in Column {refutation_line[0]} and escapes the forced loss. "
+                    "Look for a move that keeps the opponent on the defensive."
+                )
+            else:
+                tier2_msg = (
+                    f"Column {played_col} gives your opponent breathing room instead of keeping the attack forced."
+                )
+            tier3_title = "Keep the Forced Win"
+            tier3_msg = (
+                f"Play {best_cols_text} to preserve the forced win {horizon_phrase}.{ref_suffix}"
+            )
+
+        elif concept == "short_horizon_loss":
+            played_mte = describe_solver_score(analysis["column_scores"].get(played_col), len(board.move_history)).get("moves_to_end")
+            horizon_phrase = f"in {played_mte} moves" if played_mte else "within a few moves"
+            tier1_title = "Short-Term Tactical Danger"
+            tier1_msg = (
+                f"Column {played_col} allows your opponent to force a win {horizon_phrase}. "
+                "Pause and trace their strongest reply before committing this disc."
+            )
+            tier2_title = "Forced Sequence Incoming"
+            if refutation_line:
+                tier2_msg = (
+                    f"After Column {played_col}, your opponent replies in Column {refutation_line[0]} to start a forced win {horizon_phrase}."
+                )
+            else:
+                tier2_msg = (
+                    f"Column {played_col} runs into a forcing attack {horizon_phrase}."
+                )
+            tier3_title = "Defend the Forced Line"
+            tier3_msg = (
+                f"Play {best_cols_text} instead of Column {played_col} to avoid the forced loss {horizon_phrase}.{ref_suffix}"
+            )
+
         elif concept == "center_control":
-            att_r = board.get_drop_row(played_col)
             tier1_title = "Claim the Center Opening"
             tier1_msg = (
                 f"Column {played_col} is far from the strongest opening lines. "
@@ -313,15 +388,12 @@ class Connect4Coach:
                 f"Dropping into Column {played_col} gives up central influence early. "
                 "Focus on the middle columns instead of the outside edge."
             )
-            if att_r is not None:
-                tier2_cells.append({"row": att_r, "col": played_col, "kind": "danger"})
             tier3_title = "Claim Column 4"
             tier3_msg = (
                 f"Playing Column 4 secures the strongest opening lines, while Column {played_col} gives up central influence.{ref_suffix}"
             )
 
         elif concept == "center_stack_conceded":
-            att_r = board.get_drop_row(played_col)
             tier1_title = "Hold the Center Stack"
             tier1_msg = (
                 f"Column {played_col} leaves the center stack open for your opponent. "
@@ -331,15 +403,12 @@ class Connect4Coach:
             tier2_msg = (
                 f"Playing Column {played_col} lets your opponent grab the middle column next turn."
             )
-            if att_r is not None:
-                tier2_cells.append({"row": att_r, "col": played_col, "kind": "danger"})
             tier3_title = "Take the Center Stack"
             tier3_msg = (
                 f"Play {best_cols_text} to hold the center stack instead of Column {played_col}.{ref_suffix}"
             )
 
         elif concept == "missed_bottom_row_connection":
-            att_r = board.get_drop_row(played_col)
             tier1_title = "Build Connected Lines"
             tier1_msg = (
                 f"Column {played_col} misses a chance to link with your existing bottom-row disc. "
@@ -350,15 +419,12 @@ class Connect4Coach:
                 f"Dropping into Column {played_col} leaves your bottom-row disc disconnected. "
                 "Scan Row 1 for a square that builds a linked pair."
             )
-            if att_r is not None:
-                tier2_cells.append({"row": att_r, "col": played_col, "kind": "danger"})
             tier3_title = "Connect on the Bottom Row"
             tier3_msg = (
                 f"Play {best_cols_text} to build a stronger bottom-row connection instead of Column {played_col}.{ref_suffix}"
             )
 
         elif concept == "weak_edge_play":
-            att_r = board.get_drop_row(played_col)
             tier1_title = "Stay Off the Edges Early"
             tier1_msg = (
                 f"Column {played_col} is an edge square with limited winning lines. "
@@ -366,17 +432,14 @@ class Connect4Coach:
             )
             tier2_title = "Passive Edge Square"
             tier2_msg = (
-                f"The highlighted square in Column {played_col} sits on the edge and gives up central flexibility."
+                f"Dropping into Column {played_col} puts your disc on the edge and gives up central flexibility."
             )
-            if att_r is not None:
-                tier2_cells.append({"row": att_r, "col": played_col, "kind": "danger"})
             tier3_title = "Play Closer to the Center"
             tier3_msg = (
                 f"Play {best_cols_text} instead of the edge Column {played_col}.{ref_suffix}"
             )
 
         elif concept == "unnecessary_vertical_stack":
-            att_r = board.get_drop_row(played_col)
             tier1_title = "Avoid Stacking Without a Threat"
             tier1_msg = (
                 f"Dropping in Column {played_col} stacks directly on your opponent's disc without creating a threat. "
@@ -384,32 +447,38 @@ class Connect4Coach:
             )
             tier2_title = "Unproductive Vertical Stack"
             tier2_msg = (
-                f"The highlighted square in Column {played_col} stacks on top of your opponent's piece without threatening four in a row."
+                f"Dropping into Column {played_col} stacks on top of your opponent's piece without threatening four in a row."
             )
-            if att_r is not None:
-                tier2_cells.append({"row": att_r, "col": played_col, "kind": "danger"})
             tier3_title = "Build Instead of Stacking"
             tier3_msg = (
                 f"Play {best_cols_text} instead of stacking in Column {played_col}.{ref_suffix}"
             )
 
         else:  # deep_positional_drop
-            att_r = board.get_drop_row(played_col)
-            tier1_title = "Protect Your Positional Edge"
+            best_outcome_word = _outcome(analysis.get("best_score"))
+            played_outcome_word = _outcome(analysis["column_scores"].get(played_col))
+            best_label = {"win": "winning", "draw": "drawn", "loss": "losing"}.get(best_outcome_word, best_outcome_word)
+            played_label = {"win": "winning", "draw": "drawn", "loss": "losing"}.get(played_outcome_word, played_outcome_word)
+            tier1_title = "Multi-Move Slip"
             tier1_msg = (
-                f"Column {played_col} drops your exact evaluation even without an immediate tactic. "
-                "Compare playable squares for row parity and which one restricts your opponent's replies."
+                f"Column {played_col} slips from a {best_label} position to a {played_label} position because of a deeper multi-move sequence, not an immediate 1-move trap. "
+                "Look for a move that challenges your opponent's active diagonals or center space rather than playing passively."
             )
-            tier2_title = "Evaluation Drop"
-            tier2_msg = (
-                f"The highlighted square in Column {played_col} concedes long-term parity pressure. "
-                "Check the other open columns for tighter control."
-            )
-            if att_r is not None:
-                tier2_cells.append({"row": att_r, "col": played_col, "kind": "danger"})
+            tier2_title = "Opponent Takes the Initiative"
+            if refutation_line:
+                reply_col = refutation_line[0]
+                tier2_msg = (
+                    f"If you play Column {played_col}, your opponent answers immediately in Column {reply_col} to seize the initiative. "
+                    "Look for a move that disrupts their follow-up before it starts."
+                )
+            else:
+                tier2_msg = (
+                    f"Column {played_col} gives your opponent comfortable follow-up pressure over the next several turns. "
+                    "Scan the middle columns for a more active reply."
+                )
             tier3_title = "Stronger Continuation"
             tier3_msg = (
-                f"Play {best_cols_text} over Column {played_col} to hold the stronger position.{ref_suffix}"
+                f"Play {best_cols_text} over Column {played_col} to keep the stronger position.{ref_suffix}"
             )
 
         tier2_cells = _dedupe_cells(tier2_cells)
@@ -461,7 +530,7 @@ class Connect4Coach:
         if tactics["creates_favorable_parity_threat"]:
             cell = tactics["new_favorable_parity_cells"][0]
             return (
-                f"Nice positional move! Column {played_col} sets up a favorable {cell['parity']}-row threat "
+                f"Nice positional move! Column {played_col} sets up a useful threat "
                 f"at Column {cell['col']}, Row {cell['row'] + 1}."
             )
         return None
@@ -525,6 +594,19 @@ class Connect4Coach:
         else:
             quality = "good"
 
+        plies_played = len(move_history)
+        played_desc = describe_solver_score(played_score, plies_played)
+        best_desc = describe_solver_score(best_score, plies_played)
+
+        score_summary = {
+            "played_col": played_col,
+            "played_score": played_score,
+            "played": played_desc,
+            "best_score": best_score,
+            "best": best_desc,
+            "score_drop": score_drop,
+        }
+
         primary_concept: str | None = None
         hints: list[dict[str, Any]] = []
         refutation_line: list[int] = []
@@ -532,7 +614,7 @@ class Connect4Coach:
         praise: str | None = None
 
         if quality in ("blunder", "mistake", "inaccuracy"):
-            primary_concept = _select_primary_concept(tactics)
+            primary_concept = _select_primary_concept(tactics, best_desc, played_desc)
             after_played = board.clone()
             after_played.play(played_col)
             if not after_played.is_terminal:
@@ -557,25 +639,15 @@ class Connect4Coach:
             praise = self._build_praise(move_history, played_col, tactics)
 
         if strictness == "fundamentals":
-            if quality == "blunder":
-                should_intervene = True
-            elif quality == "mistake":
-                if (
-                    primary_concept == "deep_positional_drop"
-                    and best_outcome == "win"
-                    and played_outcome == "draw"
-                ):
-                    should_intervene = False
-                elif primary_concept in CONCRETE_CONCEPTS or (
-                    best_outcome == "draw" and played_outcome == "loss"
-                ):
-                    should_intervene = True
-                else:
-                    should_intervene = False
-            else:
-                should_intervene = False
+            should_intervene = (
+                primary_concept in FUNDAMENTALS_INTERVENTION_CONCEPTS
+                if primary_concept is not None
+                else False
+            )
         else:
             should_intervene = quality in ("blunder", "mistake", "inaccuracy")
+
+        big_picture_note = build_big_picture_note(board, played_col, score_summary, tactics)
 
         tactics_summary = {
             "game_phase": tactics["game_phase"],
@@ -593,6 +665,8 @@ class Connect4Coach:
             "best_score": best_score,
             "played_score": played_score,
             "score_drop": score_drop,
+            "score_summary": score_summary,
+            "big_picture_note": big_picture_note,
             "quality": quality,
             "should_intervene": should_intervene,
             "primary_concept": primary_concept,
@@ -706,7 +780,7 @@ class Connect4Coach:
         else:
             focus_recommendation = (
                 "Clean game with zero mistakes or blunders! Consider stepping up the bot difficulty "
-                "or studying odd-even parity traps to sharpen your endgame further."
+                "to test your tactical scanning under stronger pressure."
             )
 
         return {

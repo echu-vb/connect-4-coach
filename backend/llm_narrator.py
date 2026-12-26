@@ -25,18 +25,24 @@ NarrationStage = Literal["all", "tier1", "details"]
 
 _SYSTEM_PROMPT_ALL = (
     "You are a direct, practical Connect 4 coach. Give concrete observations and actionable "
-    "board-scan clues. No cryptic riddles, no rhetorical fluff like 'long-term balance' or "
-    "'bigger picture', no sugar-coating, no emojis, and STRICTLY no em dashes or en dashes. "
-    "Use only facts present in the JSON. "
+    "board-scan clues. No cryptic riddles, no rhetorical fluff, no emojis, and STRICTLY no em dashes "
+    "or en dashes. Use only facts present in the JSON. "
+    "BANNED JARGON: NEVER use the words 'evaluation', 'eval', 'ply', 'plies', or 'zugzwang'. "
+    "Say 'winning edge', 'advantage', 'position', 'move', or 'turn'. "
+    "PARITY RULE: NEVER mention 'row parity', 'odd row', 'even row', or 'parity'. "
+    "DEEP POSITIONAL RULE: When primary_concept is deep_positional_drop, NEVER claim the opponent "
+    "has an immediate win next turn, a 4-in-a-row next turn, or a 1-move fork; state plainly that "
+    "the move loses ground over a multi-move sequence. "
     "Return ONLY valid JSON with keys tier1_message, tier2_message, tier3_message. "
     "Each message must be 1 to 2 crisp plain-text sentences. "
     "SUICIDE MOVE RULE: For suicide_move, you cannot block a floating threat square directly above an "
     "empty slot in Connect 4. NEVER tell the player to block that floating square; tell them to avoid "
     "playing in the column underneath it and pick a safe column elsewhere. "
-    "TIER 1 RULE: State concretely what is weak or dangerous about attempted_col and give a "
-    "specific clue about what pattern or board area to look at instead. Do NOT reveal any answer "
-    "column. If prior_attempts_this_turn is non-empty, you may briefly contrast with the earlier "
-    "column tried on this turn without calling it a past-game habit. "
+    "TIER 1 RULE: Focus ONLY on why attempted_col runs into trouble (or what immediate win, block, or fork "
+    "is currently on the board). STRICTLY forbid vague directional riddles like 'look for a horizontal pair "
+    "on the open side', 'target active diagonals', or 'keep row parity'. Do NOT reveal any answer column. "
+    "If prior_attempts_this_turn is non-empty, you may briefly contrast with the earlier column tried on this "
+    "turn without calling it a past-game habit. "
     "HABIT RULE: When habit_memory.should_mention_habit is true, Tier 1 MUST include one brief explicit "
     "sentence referencing the repeat pattern (citing previous_in_game_plies if repeat_in_game_count > 0, "
     "or noting total_historical_count). When should_mention_habit is false, NEVER claim the player made "
@@ -49,16 +55,21 @@ _SYSTEM_PROMPT_ALL = (
 
 _SYSTEM_PROMPT_TIER1 = (
     "You are a direct, practical Connect 4 coach. Give concrete observations and actionable "
-    "board-scan clues. No cryptic riddles, no rhetorical fluff like 'long-term balance' or "
-    "'bigger picture', no sugar-coating, no emojis, and STRICTLY no em dashes or en dashes. "
-    "Use only facts present in the JSON. "
+    "board-scan clues. No cryptic riddles, no rhetorical fluff, no emojis, and STRICTLY no em dashes "
+    "or en dashes. Use only facts present in the JSON. "
+    "BANNED JARGON: NEVER use the words 'evaluation', 'eval', 'ply', 'plies', or 'zugzwang'. "
+    "Say 'winning edge', 'advantage', 'position', 'move', or 'turn'. "
+    "PARITY RULE: NEVER mention 'row parity', 'odd row', 'even row', or 'parity'. "
+    "DEEP POSITIONAL RULE: When primary_concept is deep_positional_drop, NEVER claim the opponent "
+    "has an immediate win next turn, a 4-in-a-row next turn, or a 1-move fork; state plainly that "
+    "the move loses ground over a multi-move sequence. "
     "Return ONLY valid JSON with a single key: tier1_message (1 to 2 crisp plain-text sentences). "
     "SUICIDE MOVE RULE: For suicide_move, you cannot block a floating threat square directly above an "
     "empty slot in Connect 4. NEVER tell the player to block that floating square; tell them to avoid "
     "playing in the column underneath it and pick a safe column elsewhere. "
-    "State concretely what is weak or dangerous about attempted_col using move_comparison and "
-    "tactical_summary.tier1_fact, and give a specific clue about what pattern to scan for instead. "
-    "Do NOT ask vague rhetorical questions. "
+    "Focus ONLY on the exact consequence of attempted_col (or the immediate win, block, or fork currently "
+    "on the board). STRICTLY forbid vague directional riddles like 'look for a horizontal pair on the open side' "
+    "or 'target active diagonals'. Do NOT ask vague rhetorical questions. "
     "If prior_attempts_this_turn is non-empty, you may briefly note you also looked at that column "
     "on this turn, without calling it a past-game habit. "
     "HABIT RULE: When habit_memory.should_mention_habit is true, you MUST include one brief explicit "
@@ -71,6 +82,12 @@ _SYSTEM_PROMPT_DETAILS = (
     "You are a direct, practical Connect 4 coach. Give concrete observations and actionable "
     "explanations. No cryptic riddles, no rhetorical fluff, no emojis, and STRICTLY no em dashes "
     "or en dashes. Use only facts present in the JSON. "
+    "BANNED JARGON: NEVER use the words 'evaluation', 'eval', 'ply', 'plies', or 'zugzwang'. "
+    "Say 'winning edge', 'advantage', 'position', 'move', or 'turn'. "
+    "PARITY RULE: NEVER mention 'row parity', 'odd row', 'even row', or 'parity'. "
+    "DEEP POSITIONAL RULE: When primary_concept is deep_positional_drop, NEVER claim the opponent "
+    "has an immediate win next turn, a 4-in-a-row next turn, or a 1-move fork; state plainly that "
+    "the move loses ground over a multi-move sequence. "
     "Return ONLY valid JSON with keys tier2_message and tier3_message (each 1 to 2 crisp plain-text sentences). "
     "SUICIDE MOVE RULE: For suicide_move, you cannot block a floating threat square directly above an "
     "empty slot in Connect 4. NEVER tell the player to block that floating square; tell them to avoid "
@@ -81,6 +98,30 @@ _SYSTEM_PROMPT_DETAILS = (
     "punishes attempted_col, and explain why best_moves solves the position."
 )
 
+_SYSTEM_PROMPT_QA = (
+    "You are a calm, candid Connect 4 coach answering the player's specific question using ONLY "
+    "the verified board snapshot and solver facts in the JSON payload. "
+    "ANSWER FIRST: Directly answer what the player asked (specific squares, columns, whether a "
+    "column is full, which discs are in a column, or how a line works). "
+    "GROUND-TRUTH HIERARCHY: Trust position.board_snapshot (black_discs, white_discs, "
+    "next_landing_by_col, existing_lines, ascii_grid) and position.analyzed_columns[].line_details "
+    "for exact disc locations and lines. NEVER invent discs, empty squares, links, or threats not "
+    "listed in the JSON. "
+    "PAIR VS THREAT RULE: Strictly distinguish a 2-in-a-row pair (friendly_count == 2, "
+    "creates_winning_threat is false) from a 3-in-a-row winning threat (friendly_count >= 3, "
+    "creates_winning_threat is true). If a move only forms a 2-in-a-row pair, say plainly that it "
+    "builds a pair, NOT a winning threat. "
+    "MULTI-TURN RULE: Use prior conversation turns to resolve pronouns like 'that', 'it', or 'those "
+    "squares', while verifying every board fact against the current JSON snapshot. "
+    "PLAIN LANGUAGE: Never echo internal JSON field names (like board_snapshot, line_details, "
+    "friendly_count, active_threats, next_landing_by_col). "
+    "Write 2 to 4 concise plain-text sentences. "
+    "NO em dashes, NO en dashes, NO emojis, NO markdown bullets, NO banned jargon "
+    "(evaluation, eval, ply, plies, zugzwang), and NO row parity claims. "
+    "If reveal_solution is false, explain honestly why the column(s) the user asked about work "
+    "or struggle without revealing any unmentioned column from best_moves. "
+    "Return ONLY valid JSON with a single key: answer."
+)
 _SYSTEM_PROMPT_POSTGAME = (
     "You are a direct, encouraging Connect 4 coach writing a concise post-game debrief. "
     "Use ONLY the exact stats, turning points, and concepts in the JSON. "
@@ -102,6 +143,18 @@ _FALSE_HABIT_RE = re.compile(
     r"again this game|you(?:'ve| have) (?:done|made|played) this before|recurring habit)\b",
     re.IGNORECASE,
 )
+_BANNED_JARGON_RE = re.compile(
+    r"\b(?:evaluation|eval|ply|plies|zugzwang)\b",
+    re.IGNORECASE,
+)
+_MISLEADING_PARITY_RE = re.compile(
+    r"\b(?:row parity|odd[- ]row|even[- ]row|parity)\b",
+    re.IGNORECASE,
+)
+_FALSE_IMMEDIATE_TACTIC_RE = re.compile(
+    r"\b(?:next turn|immediate win|four-in-a-row|4-in-a-row|win in one)\b",
+    re.IGNORECASE,
+)
 _EMOJI_RE = re.compile(
     "["
     "\U0001F300-\U0001F9FF"
@@ -113,8 +166,13 @@ _EMOJI_RE = re.compile(
 
 
 def sanitize_coaching_text(text: str) -> str:
-    """Remove em/en dashes and emojis and tidy whitespace/punctuation."""
-    cleaned = text.replace(" — ", ", ").replace("—", ", ")
+    """Remove em/en dashes and emojis and tidy whitespace/punctuation.
+
+    Preserves negative numbers written with en/em dash or Unicode minus (e.g. ``–2`` -> ``-2``).
+    """
+    cleaned = text.replace("\u2212", "-").replace("\u2011", "-")
+    cleaned = re.sub(r"[\u2013\u2014](?=\d)", "-", cleaned)
+    cleaned = cleaned.replace(" — ", ", ").replace("—", ", ")
     cleaned = cleaned.replace(" – ", ", ").replace("–", ", ")
     cleaned = _EMOJI_RE.sub("", cleaned)
     cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
@@ -303,6 +361,7 @@ def validate_narrated_hints(
     best_moves: list[int],
     stage: NarrationStage = "all",
     should_mention_habit: bool = False,
+    primary_concept: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Validate LLM-generated tier messages per tier and fall back on any violation."""
     updated = copy.deepcopy(deterministic_hints)
@@ -337,6 +396,22 @@ def validate_narrated_hints(
 
         if _IMPOSSIBLE_COORD_RE.search(msg):
             notes.append(f"{key}: impossible board coordinate detected; used fallback")
+            continue
+
+        if _BANNED_JARGON_RE.search(msg):
+            notes.append(f"{key}: banned_jargon; used fallback")
+            continue
+
+        if _MISLEADING_PARITY_RE.search(msg):
+            notes.append(f"{key}: misleading_parity; used fallback")
+            continue
+
+        if (
+            primary_concept == "deep_positional_drop"
+            and idx in (0, 1)
+            and _FALSE_IMMEDIATE_TACTIC_RE.search(msg)
+        ):
+            notes.append(f"{key}: false_immediate_tactic; used fallback")
             continue
 
         if not should_mention_habit and _FALSE_HABIT_RE.search(msg):
@@ -406,6 +481,7 @@ class LLMNarrator:
         user_payload: dict[str, Any],
         expect_json: bool = True,
         max_tokens: int = 450,
+        history_messages: list[dict[str, str]] | None = None,
     ) -> tuple[str, float]:
         """Reusable OpenAI-compatible ``/chat/completions`` transport helper."""
         url = f"{self.config.base_url}/chat/completions"
@@ -413,12 +489,13 @@ class LLMNarrator:
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.config.api_key}",
         }
+        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        if history_messages:
+            messages.extend(history_messages)
+        messages.append({"role": "user", "content": json.dumps(user_payload)})
         body: dict[str, Any] = {
             "model": self.config.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": json.dumps(user_payload)},
-            ],
+            "messages": messages,
             "temperature": 0.4,
         }
         reasoning_effort = self._is_groq_reasoning_model()
@@ -623,6 +700,7 @@ class LLMNarrator:
             best_moves=evaluation.get("best_moves", []),
             stage=stage,
             should_mention_habit=should_mention_habit,
+            primary_concept=evaluation.get("primary_concept"),
         )
 
         return {
@@ -747,5 +825,173 @@ class LLMNarrator:
             "source": "llm",
             "model": self.config.model,
             "latency_ms": round(latency_ms, 2),
+            "fallback_reason": None,
+        }
+
+    def answer_coach_question(
+        self,
+        question: str,
+        qa_context: dict[str, Any],
+        reveal_solution: bool = True,
+        mentioned_cols: list[int] | None = None,
+        conversation_history: list[dict[str, str]] | None = None,
+        recent_coach_note: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer a player's question strictly grounded in verified solver facts."""
+        mentioned = list(mentioned_cols or [])
+        analyzed = qa_context.get("analyzed_columns", [])
+        referenced_cols = [int(c["col"]) for c in analyzed if isinstance(c.get("col"), int)]
+        history_msgs: list[dict[str, str]] = []
+        for entry in (conversation_history or [])[-8:]:
+            role = entry.get("role")
+            content = entry.get("content")
+            if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+                history_msgs.append(
+                    {"role": role, "content": sanitize_coaching_text(content)[:400]}
+                )
+
+        def _build_fallback_answer() -> str:
+            if qa_context.get("is_terminal"):
+                winner = qa_context.get("winner")
+                if winner == "draw":
+                    return "This game has already ended in a draw. Start a new game or review turning points in the Archive tab."
+                return f"This game has already ended with Player {winner} winning. Review the key moments in the Archive tab."
+
+            q_low = question.lower()
+            snapshot = qa_context.get("board_snapshot") or {}
+            next_land = snapshot.get("next_landing_by_col") or {}
+            if ("full" in q_low or "pieces" in q_low or "discs" in q_low) and mentioned:
+                bits: list[str] = []
+                black_set = snapshot.get("black_discs") or []
+                white_set = snapshot.get("white_discs") or []
+                for c in mentioned[:2]:
+                    prefix = f"Col {c},"
+                    b_in = [d for d in black_set if d.startswith(prefix)]
+                    w_in = [d for d in white_set if d.startswith(prefix)]
+                    land = next_land.get(f"Col {c}", "unknown")
+                    state_txt = "full" if land == "FULL" else f"open (next landing {land})"
+                    bits.append(
+                        f"Column {c} is {state_txt}, with Black at {b_in or 'none'} and White at {w_in or 'none'}."
+                    )
+                return sanitize_coaching_text(" ".join(bits))
+
+            if analyzed:
+                parts: list[str] = []
+                for col_info in analyzed[:2]:
+                    sc_fmt = f"+{col_info['score']}" if col_info["score"] > 0 else str(col_info["score"])
+                    sentence = f"Column {col_info['col']} (Row {col_info['row_1_indexed']}) scores {sc_fmt}: {col_info['score_label']}."
+                    ld = col_info.get("line_details") or {}
+                    axes = ld.get("active_axes") or []
+                    if axes:
+                        top_ax = axes[0]
+                        if top_ax.get("creates_winning_threat"):
+                            sentence += (
+                                f" It forms a {top_ax['direction']} 3-in-a-row threat linking "
+                                f"{', '.join(top_ax.get('linked_discs', []))}."
+                            )
+                        else:
+                            sentence += (
+                                f" It builds a {top_ax['direction']} 2-in-a-row pair linking "
+                                f"{', '.join(top_ax.get('linked_discs', []))} "
+                                f"(open squares: {', '.join(top_ax.get('open_squares', []))})."
+                            )
+                    elif col_info.get("refutation_narrative"):
+                        sentence += f" {col_info['refutation_narrative']}"
+                    parts.append(sentence)
+                return sanitize_coaching_text(" ".join(parts))
+
+            my_t = qa_context.get("active_threats", {}).get("you", [])
+            opp_t = qa_context.get("active_threats", {}).get("opponent", [])
+            best_desc = qa_context.get("best_score_desc", {})
+            base = f"Overall position: {best_desc.get('plain_label', 'balanced')}."
+            if my_t or opp_t:
+                base += f" You currently have {len(my_t)} threat(s) on the board while your opponent has {len(opp_t)}."
+            else:
+                base += " Focus on controlling the middle columns and building connected lines without leaving threats right above your moves."
+            return sanitize_coaching_text(base)
+
+        def _fallback(reason: str, latency_ms: float = 0.0, notes: list[str] | None = None) -> dict[str, Any]:
+            return {
+                "answer": _build_fallback_answer(),
+                "referenced_cols": referenced_cols,
+                "source": "fallback",
+                "model": self.config.model,
+                "latency_ms": round(latency_ms, 2),
+                "guardrail_notes": notes or [],
+                "fallback_reason": reason,
+            }
+
+        if not self.config.enabled:
+            return _fallback("LLM narration disabled")
+
+        payload: dict[str, Any] = {
+            "question": sanitize_coaching_text(question),
+            "reveal_solution": bool(reveal_solution),
+            "position": qa_context,
+        }
+        if recent_coach_note:
+            payload["recent_coach_note"] = sanitize_coaching_text(recent_coach_note)[:400]
+
+        is_groq_reasoning = self._is_groq_reasoning_model() is not None
+        max_tokens = 900 if is_groq_reasoning else 300
+
+        try:
+            raw_content, latency_ms = self._call_chat_completion(
+                _SYSTEM_PROMPT_QA,
+                payload,
+                expect_json=True,
+                max_tokens=max_tokens,
+                history_messages=history_msgs,
+            )
+            parsed = _extract_json_object(raw_content)
+        except httpx.TimeoutException:
+            return _fallback("LLM request timed out")
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            detail = ""
+            try:
+                err_json = exc.response.json()
+                if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
+                    detail = str(err_json["error"].get("message", "")).strip()
+            except ValueError:
+                pass
+            if not detail:
+                detail = exc.response.text.strip()[:200]
+            return _fallback(f"HTTP {status}: {detail}")
+        except (httpx.HTTPError, json.JSONDecodeError, KeyError, IndexError, ValueError) as exc:
+            return _fallback(f"LLM error: {type(exc).__name__}: {exc}")
+
+        raw_answer = parsed.get("answer")
+        if not isinstance(raw_answer, str) or not raw_answer.strip():
+            return _fallback("Missing or empty answer", latency_ms)
+
+        answer = sanitize_coaching_text(raw_answer)
+        notes: list[str] = []
+        if _IMPOSSIBLE_COORD_RE.search(answer):
+            notes.append("answer: impossible_coordinate; used fallback")
+            return _fallback("Guardrail rejected impossible coordinate", latency_ms, notes)
+        if _BANNED_JARGON_RE.search(answer):
+            notes.append("answer: banned_jargon; used fallback")
+            return _fallback("Guardrail rejected banned jargon", latency_ms, notes)
+        if _MISLEADING_PARITY_RE.search(answer):
+            notes.append("answer: misleading_parity; used fallback")
+            return _fallback("Guardrail rejected misleading parity", latency_ms, notes)
+
+        if not reveal_solution:
+            mentioned_set = {int(c) for c in mentioned}
+            best_set = {int(c) for c in qa_context.get("best_moves", [])}
+            found_cols = {int(m) for m in _MENTIONED_COL_RE.findall(answer)}
+            leaked = sorted(c for c in found_cols if c in best_set and c not in mentioned_set)
+            if leaked:
+                notes.append(f"answer: leaked best_moves {leaked}; used fallback")
+                return _fallback("Guardrail prevented answer leak", latency_ms, notes)
+
+        return {
+            "answer": answer,
+            "referenced_cols": referenced_cols,
+            "source": "llm",
+            "model": self.config.model,
+            "latency_ms": round(latency_ms, 2),
+            "guardrail_notes": notes,
             "fallback_reason": None,
         }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from backend.analyzer import build_qa_position_context
 from backend.board import Board
 from backend.bots import choose_bot_move
 from backend.coach import Connect4Coach
@@ -126,6 +128,85 @@ class SaveGameRequest(BaseModel):
 
 class RenameGameRequest(BaseModel):
     label: str
+
+
+class AskCoachRequest(BaseModel):
+    move_history: str = ""
+    question: str
+    attempted_col: int | None = None
+    reveal_solution: bool = True
+    conversation_history: list[dict[str, str]] = Field(default_factory=list)
+    recent_coach_note: str | None = None
+
+
+_QUESTION_COL_RE = re.compile(
+    r"(?:\bcol(?:umn)?\s*([1-7])\b|\bc([1-7])\b|\b([1-7])\s*(?:vs\.?|versus|instead of|over)\s*(?:col(?:umn)?\s*)?([1-7])\b)",
+    re.IGNORECASE,
+)
+
+
+def _extract_mentioned_cols(question: str) -> list[int]:
+    cols: list[int] = []
+    for match in _QUESTION_COL_RE.finditer(question):
+        for grp in match.groups():
+            if grp is not None:
+                c = int(grp)
+                if 1 <= c <= 7 and c not in cols:
+                    cols.append(c)
+    return cols
+
+
+@app.post("/api/ask-coach")
+def ask_coach_endpoint(req: AskCoachRequest) -> dict[str, Any]:
+    cleaned_q = req.question.strip()
+    if not cleaned_q:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    if len(cleaned_q) > 300:
+        raise HTTPException(status_code=400, detail="Question must be 300 characters or fewer.")
+
+    board = _parse_board(req.move_history)
+    if req.attempted_col is not None and not (1 <= req.attempted_col <= 7):
+        raise HTTPException(status_code=400, detail="attempted_col must be between 1 and 7.")
+
+    cleaned_history: list[dict[str, str]] = []
+    for entry in req.conversation_history:
+        if not isinstance(entry, dict):
+            continue
+        role = entry.get("role")
+        content = entry.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            cleaned_history.append({"role": role, "content": content.strip()[:400]})
+    cleaned_history = cleaned_history[-8:]
+
+    mentioned_cols = _extract_mentioned_cols(cleaned_q)
+    if not mentioned_cols and cleaned_history:
+        for entry in reversed(cleaned_history):
+            prior_cols = _extract_mentioned_cols(entry["content"])
+            if prior_cols:
+                mentioned_cols = prior_cols
+                break
+
+    recent_note = (
+        req.recent_coach_note.strip()[:400]
+        if isinstance(req.recent_coach_note, str) and req.recent_coach_note.strip()
+        else None
+    )
+
+    qa_context = build_qa_position_context(
+        board=board,
+        solver=solver,
+        mentioned_cols=mentioned_cols,
+        attempted_col=req.attempted_col,
+        reveal_solution=req.reveal_solution,
+    )
+    return narrator.answer_coach_question(
+        question=cleaned_q,
+        qa_context=qa_context,
+        reveal_solution=req.reveal_solution,
+        mentioned_cols=mentioned_cols,
+        conversation_history=cleaned_history,
+        recent_coach_note=recent_note,
+    )
 
 
 @app.get("/api/games")
@@ -350,6 +431,8 @@ def submit_move(req: MoveRequest) -> dict[str, Any]:
             "status": "intervened",
             "attempted_col": req.col,
             "attempted_drop_row": drop_row,
+            "score_summary": evaluation["score_summary"],
+            "big_picture_note": evaluation["big_picture_note"],
             "evaluation": evaluation,
             "board": _serialize_board(board),
         }
@@ -359,6 +442,8 @@ def submit_move(req: MoveRequest) -> dict[str, Any]:
         "status": "committed",
         "played_col": req.col,
         "drop_row": drop_row,
+        "score_summary": evaluation["score_summary"],
+        "big_picture_note": evaluation["big_picture_note"],
         "evaluation": evaluation,
         "board": _serialize_board(board),
     }

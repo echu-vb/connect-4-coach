@@ -441,3 +441,100 @@ def test_saved_games_crud_and_sound_asset(
     assert res_del.status_code == 200
     assert res_del.json() == {"deleted": True, "id": gid}
     assert client.delete(f"/api/games/{gid}").status_code == 404
+
+
+def test_move_returns_score_summary_on_committed_and_intervened() -> None:
+    res_commit = client.post(
+        "/api/move",
+        json={"move_history": "", "col": 4, "coaching_mode": "live", "strictness": "fundamentals"},
+    )
+    assert res_commit.status_code == 200
+    dc = res_commit.json()
+    assert dc["status"] == "committed"
+    assert "score_summary" in dc
+    assert dc["score_summary"]["played"]["formatted"] == "+1"
+
+    res_int = client.post(
+        "/api/move",
+        json={"move_history": "2152737153", "col": 4, "coaching_mode": "live", "strictness": "fundamentals"},
+    )
+    assert res_int.status_code == 200
+    di = res_int.json()
+    assert di["status"] == "intervened"
+    assert "score_summary" in di
+    assert di["score_summary"]["played"]["outcome"] == "loss"
+    assert di["score_summary"]["best"]["outcome"] == "win"
+
+
+def test_ask_coach_and_fundamentals_move3_passthrough(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fundamentals mode must NOT pause on "43" col 4 or col 5
+    for col in (4, 5):
+        res_m = client.post(
+            "/api/move",
+            json={"move_history": "43", "col": col, "coaching_mode": "live", "strictness": "fundamentals"},
+        )
+        assert res_m.status_code == 200
+        dm = res_m.json()
+        assert dm["status"] == "committed"
+        assert "big_picture_note" in dm
+        assert dm["big_picture_note"] is not None
+
+    # Empty question returns HTTP 400
+    assert client.post("/api/ask-coach", json={"move_history": "43", "question": "   "}).status_code == 400
+
+    # Valid question with mocked narrator
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            content = json.dumps(
+                {"answer": "Column 5 is capped on the left at Column 3 while Column 4 keeps the center open."}
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        return httpx.Response(404)
+
+    mock_narrator = LLMNarrator(
+        LLMConfig(
+            enabled=True,
+            provider="ollama",
+            base_url="http://127.0.0.1:11434/v1",
+            api_key="ollama",
+            model="phi4-mini",
+            timeout_seconds=5.0,
+        ),
+        client=httpx.Client(transport=httpx.MockTransport(mock_handler)),
+    )
+    monkeypatch.setattr(api_module, "narrator", mock_narrator)
+
+    res_qa = client.post(
+        "/api/ask-coach",
+        json={
+            "move_history": "43",
+            "question": "Why is column 5 worse than column 4 here?",
+            "reveal_solution": True,
+        },
+    )
+    assert res_qa.status_code == 200
+    qa = res_qa.json()
+    assert qa["source"] == "llm"
+    assert 5 in qa["referenced_cols"] and 4 in qa["referenced_cols"]
+    assert "Column 3" in qa["answer"]
+
+    # Follow-up question omitting column number should recover col 5 from conversation_history
+    res_followup = client.post(
+        "/api/ask-coach",
+        json={
+            "move_history": "444443655374",
+            "question": "Which exact squares would I need next?",
+            "reveal_solution": True,
+            "conversation_history": [
+                {"role": "user", "content": "How does playing column 5 link up?"},
+                {"role": "assistant", "content": "Column 5 connects a pair on Row 3."},
+            ],
+            "recent_coach_note": "Keep an eye on the center.",
+        },
+    )
+    assert res_followup.status_code == 200
+    fq = res_followup.json()
+    assert fq["source"] == "llm"
+    assert 5 in fq["referenced_cols"]

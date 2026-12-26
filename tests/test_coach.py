@@ -87,8 +87,14 @@ def test_concept_missed_fork(coach: Connect4Coach) -> None:
 
 
 def test_concept_center_control(coach: Connect4Coach) -> None:
-    # Empty board: col 4 is unique best (+1). Playing col 1 loses (-2) -> blunder.
-    ev = coach.evaluate_move("", 1)
+    # Empty board: col 4 is unique best (+1). In Fundamentals, opening long-term move does NOT pause.
+    ev_fund = coach.evaluate_move("", 1, strictness="fundamentals")
+    assert ev_fund["primary_concept"] == "center_control"
+    assert ev_fund["should_intervene"] is False
+    assert ev_fund["big_picture_note"] is not None
+
+    # In Strict mode, it still intervenes with 3 structured hints.
+    ev = coach.evaluate_move("", 1, strictness="strict")
     assert ev["primary_concept"] == "center_control"
     assert ev["quality"] == "blunder"
     assert ev["should_intervene"] is True
@@ -165,7 +171,7 @@ def test_fundamentals_skips_deep_positional_win_to_draw(
     from backend import coach as coach_module
 
     monkeypatch.setattr(
-        coach_module, "_select_primary_concept", lambda _t: "deep_positional_drop"
+        coach_module, "_select_primary_concept", lambda *_args: "deep_positional_drop"
     )
     # "45": best=[2] (+2, win), col 5 (0, draw)
     ev_fund = coach.evaluate_move("45", 5, strictness="fundamentals")
@@ -192,3 +198,49 @@ def test_tier2_positional_highlights_never_leak_best_moves(coach: Connect4Coach)
             assert hc["col"] not in best_set, (
                 f"Tier 2 leaked best move col {hc['col']} for {mh!r} col {col} ({ev['primary_concept']})"
             )
+
+
+def test_no_jargon_and_no_danger_x_on_positional_drops(
+    coach: Connect4Coach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+    from backend import coach as coach_module
+
+    jargon_re = re.compile(r"\b(?:evaluation|eval|ply|plies|zugzwang)\b", re.IGNORECASE)
+    for mh, col in [("", 1), ("45", 5), ("45", 7), ("172737", 7), ("2152737153", 4)]:
+        ev = coach.evaluate_move(mh, col, strictness="strict")
+        assert "score_summary" in ev
+        assert "played" in ev["score_summary"]
+        assert "best" in ev["score_summary"]
+        for hint in ev["hints"]:
+            assert not jargon_re.search(hint["title"]), hint["title"]
+            assert not jargon_re.search(hint["message"]), hint["message"]
+        if ev["primary_concept"] in (
+            "center_control",
+            "center_stack_conceded",
+            "missed_bottom_row_connection",
+            "weak_edge_play",
+            "unnecessary_vertical_stack",
+            "deep_positional_drop",
+        ):
+            assert all(hc["kind"] != "danger" for hc in ev["hints"][1]["highlight_cells"])
+
+    # Explicitly test deep_positional_drop templates
+    monkeypatch.setattr(
+        coach_module, "_select_primary_concept", lambda *_args: "deep_positional_drop"
+    )
+    ev_deep = coach.evaluate_move("45", 5, strictness="strict")
+    assert ev_deep["primary_concept"] == "deep_positional_drop"
+    assert ev_deep["hints"][1]["highlight_cells"] == []
+    assert "multi-move sequence" in ev_deep["hints"][0]["message"].lower()
+    assert not jargon_re.search(ev_deep["hints"][0]["message"])
+    assert not jargon_re.search(ev_deep["hints"][1]["message"])
+
+
+def test_fundamentals_cutoff_on_opening_moves(coach: Connect4Coach) -> None:
+    for mh, col in [("43", 4), ("43", 5), ("45", 5)]:
+        ev_fund = coach.evaluate_move(mh, col, strictness="fundamentals")
+        assert ev_fund["should_intervene"] is False, f"Expected no pause for {mh} col {col}"
+        assert ev_fund["big_picture_note"] is not None
+        ev_strict = coach.evaluate_move(mh, col, strictness="strict")
+        assert ev_strict["should_intervene"] is True

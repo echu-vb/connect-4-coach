@@ -22,6 +22,81 @@ from bitbully import BitBully, Board as BitBullyBoard
 from backend.board import Board
 
 
+def describe_solver_score(score: int | None, plies_played: int) -> dict[str, Any]:
+    """Translate an exact BitBully score into a concise, jargon-free summary.
+
+    BitBully scores are from the perspective of the player about to move:
+    - Player 1 winning with score s > 0 finishes on move ``43 - 2*s``.
+    - Player 2 winning with score s > 0 finishes on move ``44 - 2*s``.
+    - Negative score s < 0 means the opponent (the other player) wins on
+      ``43 - 2*|s|`` (if opponent is P1) or ``44 - 2*|s|`` (if opponent is P2).
+    """
+    if score is None:
+        return {
+            "score": None,
+            "formatted": "--",
+            "outcome": "terminal",
+            "horizon": "terminal",
+            "moves_to_end": None,
+            "plain_label": "Game over",
+        }
+    if score == 0:
+        return {
+            "score": 0,
+            "formatted": "0",
+            "outcome": "draw",
+            "horizon": "draw",
+            "moves_to_end": None,
+            "plain_label": "Even position (best play draws)",
+        }
+
+    is_p1_to_move = (plies_played % 2) == 0
+    if score > 0:
+        win_move_total = (43 if is_p1_to_move else 44) - 2 * score
+        moves_remaining_total = max(1, win_move_total - plies_played)
+        moves_to_end = max(1, (moves_remaining_total + 1) // 2)
+        if moves_to_end == 1:
+            horizon = "immediate"
+            plain = "Immediate win available"
+        elif moves_to_end <= 5:
+            horizon = "short"
+            plain = f"Forced win in {moves_to_end} moves"
+        else:
+            horizon = "long"
+            plain = f"Long-term winning edge ({moves_to_end} moves out)"
+        return {
+            "score": int(score),
+            "formatted": f"+{int(score)}",
+            "outcome": "win",
+            "horizon": horizon,
+            "moves_to_end": moves_to_end,
+            "plain_label": plain,
+        }
+
+    # score < 0: opponent wins
+    opp_is_p1 = not is_p1_to_move
+    win_move_total = (43 if opp_is_p1 else 44) - 2 * abs(score)
+    moves_remaining_total = max(2, win_move_total - plies_played)
+    moves_to_end = max(1, moves_remaining_total // 2)
+    if moves_to_end == 1:
+        horizon = "immediate"
+        plain = "Opponent wins next turn"
+    elif moves_to_end <= 5:
+        horizon = "short"
+        plain = f"Opponent forces win in {moves_to_end} moves"
+    else:
+        horizon = "long"
+        plain = f"Long-term edge for opponent ({moves_to_end} moves out)"
+    return {
+        "score": int(score),
+        "formatted": str(int(score)),
+        "outcome": "loss",
+        "horizon": horizon,
+        "moves_to_end": moves_to_end,
+        "plain_label": plain,
+    }
+
+
 class SolverBridge:
     """Wraps ``bitbully.BitBully`` behind a strict, 1-indexed analysis API."""
 

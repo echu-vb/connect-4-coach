@@ -249,7 +249,7 @@ def explain_refutation_line(
                 summary = f"Your opponent immediately wins at Column {col}, Row {row_1}."
             else:
                 summary = f"You win immediately at Column {col}, Row {row_1}."
-        elif fork_info["is_fork"]:
+        elif fork_info["is_fork"] and fork_info["fork_type"] in ("multi_column", "stacked_vertical"):
             event_tag = "creates_fork"
             fork_kind = (
                 "a stacked vertical double threat"
@@ -271,10 +271,15 @@ def explain_refutation_line(
                 summary = (
                     f"{subject} {verb} Column {col} (Row {row_1}), taking control of the center stack."
                 )
-            elif geom["connects_friendly_pair"]:
+            elif geom["extends_to_three"]:
                 event_tag = "builds_connection"
                 summary = (
                     f"{subject} {verb} Column {col} (Row {row_1}), building a connected threat."
+                )
+            elif geom["connects_friendly_pair"]:
+                event_tag = "builds_pair"
+                summary = (
+                    f"{subject} {verb} Column {col} (Row {row_1}), building a 2-in-a-row pair."
                 )
             else:
                 event_tag = "normal_reply"
@@ -314,7 +319,7 @@ def explain_refutation_line(
             )
             if len(steps) >= 3:
                 narrative += f" Next, {steps[2]['summary'][0].lower() + steps[2]['summary'][1:]}"
-        elif reply["event_tag"] in ("creates_immediate_threat", "builds_connection"):
+        elif reply["event_tag"] in ("creates_immediate_threat", "builds_connection", "builds_pair"):
             narrative = (
                 f"If you drop in Column {first['col']} (Row {first['row_1_indexed']}), "
                 f"{reply['summary'][0].lower() + reply['summary'][1:]}"
@@ -591,4 +596,483 @@ def analyze_move_tactics(
         "missed_bottom_row_connection": missed_bottom_row_connection,
         "weak_edge_play": weak_edge_play,
         "unnecessary_vertical_stack": unnecessary_vertical_stack,
+    }
+
+
+def _check_bottom_row_pair_info(
+    board_before: Board, played_col: int, player: int
+) -> dict[str, Any]:
+    """Detect adjacent capped bottom-row pair or 1-square split gap on Row 0."""
+    drop_row = board_before.get_drop_row(played_col)
+    if drop_row != 0:
+        return {"type": None}
+
+    opponent = 3 - player
+    row0 = board_before.grid[0]
+    c0 = played_col - 1
+
+    # Check adjacent friendly disc on left or right
+    for dc in (-1, 1):
+        friend_c = c0 + dc
+        if 0 <= friend_c < COLS and row0[friend_c] == player:
+            # Opposite sides of the pair [min_c, max_c]
+            min_c, max_c = min(c0, friend_c), max(c0, friend_c)
+            left_c = min_c - 1
+            right_c = max_c + 1
+            left_blocked = left_c < 0 or row0[left_c] == opponent
+            right_blocked = right_c >= COLS or row0[right_c] == opponent
+            if left_blocked and not right_blocked:
+                return {
+                    "type": "adjacent_capped",
+                    "pair_cols": [min_c + 1, max_c + 1],
+                    "blocked_col": left_c + 1 if left_c >= 0 else None,
+                    "open_col": right_c + 1,
+                }
+            if right_blocked and not left_blocked:
+                return {
+                    "type": "adjacent_capped",
+                    "pair_cols": [min_c + 1, max_c + 1],
+                    "blocked_col": right_c + 1 if right_c < COLS else None,
+                    "open_col": left_c + 1,
+                }
+
+    # Check split pair with a 1-square empty gap on Row 0
+    for dc in (-2, 2):
+        friend_c = c0 + dc
+        mid_c = c0 + (dc // 2)
+        if 0 <= friend_c < COLS and row0[friend_c] == player and row0[mid_c] == 0:
+            min_c, max_c = min(c0, friend_c), max(c0, friend_c)
+            return {
+                "type": "split_gap",
+                "pair_cols": [min_c + 1, max_c + 1],
+                "gap_col": mid_c + 1,
+            }
+
+    return {"type": None}
+
+
+def build_big_picture_note(
+    board_before: Board,
+    played_col: int,
+    score_summary: dict[str, Any],
+    tactics: dict[str, Any],
+) -> str | None:
+    """Generate a concise, honest, non-judgmental strategic note for committed moves."""
+    player = board_before.current_player
+    opponent = 3 - player
+
+    if tactics.get("is_immediate_win"):
+        return "Winning four-in-a-row completed."
+    if tactics.get("creates_fork"):
+        return (
+            f"Strong tactic. Dropping in Column {played_col} creates two winning threats "
+            "at once that your opponent cannot both stop."
+        )
+    opp_wins = tactics.get("opponent_immediate_win_cols") or []
+    if opp_wins and played_col in opp_wins:
+        return f"Good defensive read. Blocking Column {played_col} stopped an immediate four-in-a-row."
+
+    move_count = len(board_before.move_history)
+    drop_row = board_before.get_drop_row(played_col)
+
+    if move_count < 6:
+        if played_col == 4 and drop_row is not None and drop_row <= 1:
+            return (
+                "Claiming Column 4 anchors the center, where one disc participates in the most "
+                "horizontal and diagonal lines."
+            )
+        pair_info = _check_bottom_row_pair_info(board_before, played_col, player)
+        if pair_info["type"] == "adjacent_capped":
+            p1, p2 = pair_info["pair_cols"]
+            open_col = pair_info["open_col"]
+            blocked_col = pair_info["blocked_col"]
+            if blocked_col is not None:
+                return (
+                    f"Columns {p1} and {p2} form a pair on the bottom row, but your opponent already "
+                    f"blocks Column {blocked_col}. Watch whether they cap Column {open_col} to close that line."
+                )
+        if pair_info["type"] == "split_gap":
+            p1, p2 = pair_info["pair_cols"]
+            return (
+                f"Leaving an open gap between Columns {p1} and {p2} keeps both sides flexible "
+                "and avoids getting boxed in on one edge."
+            )
+        col4_row = board_before.get_drop_row(4)
+        if col4_row is not None and col4_row <= 1 and played_col in (1, 7):
+            return (
+                "Edge columns participate in fewer winning lines than the middle. "
+                "Look to contest the center columns as the board develops."
+            )
+        if drop_row is not None and drop_row > 0 and board_before.grid[drop_row - 1][played_col - 1] == opponent:
+            return (
+                f"Stacking on top of your opponent's disc in Column {played_col} without a threat "
+                "leaves the bottom row open for them to connect. Look to stay low near the center."
+            )
+        return None
+
+    # Midgame / Endgame threat balance
+    after = board_before.clone()
+    if played_col in after.legal_moves():
+        after.play(played_col)
+    if after.is_terminal:
+        return None
+
+    before_positions = {(t["row"], t["col"]) for t in find_threats(board_before, player)}
+    my_threats_after = find_threats(after, player)
+    opp_threats_after = find_threats(after, opponent)
+
+    for t in my_threats_after:
+        if not t["playable_now"] and (t["row"], t["col"]) not in before_positions:
+            return (
+                f"Building a threat on Row {t['row'] + 1} in Column {t['col']} adds "
+                "long-term pressure as the stacks rise."
+            )
+
+    my_count = len(my_threats_after)
+    opp_count = len(opp_threats_after)
+    if my_count > 0 or opp_count > 0:
+        my_word = "threat" if my_count == 1 else "threats"
+        opp_word = "threat" if opp_count == 1 else "threats"
+        return (
+            f"Board balance: you hold {my_count} future {my_word} while your opponent "
+            f"holds {opp_count} {opp_word}."
+        )
+    return None
+
+
+def _fmt_sq(row: int, col_0: int) -> str:
+    return f"Col {col_0 + 1}, Row {row + 1}"
+
+
+def _axis_direction_name(dr: int, dc: int) -> str:
+    if dr == 0:
+        return "horizontal"
+    if dc == 0:
+        return "vertical"
+    return "diagonal"
+
+
+def build_board_snapshot(board: Board) -> dict[str, Any]:
+    """Return a pure-geometry full snapshot of the board for grounded Q&A."""
+    grid = board.grid
+    black_discs: list[str] = []
+    white_discs: list[str] = []
+
+    for col_0 in range(COLS):
+        for row in range(ROWS):
+            val = grid[row][col_0]
+            if val == 1:
+                black_discs.append(_fmt_sq(row, col_0))
+            elif val == 2:
+                white_discs.append(_fmt_sq(row, col_0))
+
+    next_landing_by_col: dict[str, str] = {}
+    for col_1 in range(1, COLS + 1):
+        drop_r = board.get_drop_row(col_1)
+        next_landing_by_col[f"Col {col_1}"] = "FULL" if drop_r is None else f"Row {drop_r + 1}"
+
+    existing_lines: dict[str, list[dict[str, Any]]] = {"black": [], "white": []}
+    seen: dict[int, set[tuple[str, tuple[str, ...]]]] = {1: set(), 2: set()}
+
+    for dr, dc in _DIRECTIONS:
+        direction = _axis_direction_name(dr, dc)
+        for row in range(ROWS):
+            for col_0 in range(COLS):
+                r_end = row + (WIN_LENGTH - 1) * dr
+                c_end = col_0 + (WIN_LENGTH - 1) * dc
+                if not (0 <= r_end < ROWS and 0 <= c_end < COLS):
+                    continue
+                window = [(row + i * dr, col_0 + i * dc) for i in range(WIN_LENGTH)]
+                vals = [grid[r][c] for r, c in window]
+                for player, key in ((1, "black"), (2, "white")):
+                    opponent = 3 - player
+                    if opponent in vals:
+                        continue
+                    count = vals.count(player)
+                    if count < 2:
+                        continue
+                    discs = [_fmt_sq(r, c) for r, c in window if grid[r][c] == player]
+                    sig = (direction, tuple(sorted(discs)))
+                    if sig in seen[player]:
+                        continue
+                    seen[player].add(sig)
+                    open_squares = [_fmt_sq(r, c) for r, c in window if grid[r][c] == 0]
+                    existing_lines[key].append(
+                        {
+                            "direction": direction,
+                            "length": count,
+                            "discs": discs,
+                            "open_squares": open_squares,
+                        }
+                    )
+
+    ascii_rows: list[str] = []
+    symbol = {0: ".", 1: "B", 2: "W"}
+    for row in range(ROWS - 1, -1, -1):
+        cells = " ".join(symbol[grid[row][col_0]] for col_0 in range(COLS))
+        ascii_rows.append(f"R{row + 1}: {cells}")
+    ascii_rows.append("    C1 C2 C3 C4 C5 C6 C7")
+    ascii_rows.append("B=Black(P1), W=White(P2), .=Empty")
+
+    return {
+        "black_discs": black_discs,
+        "white_discs": white_discs,
+        "next_landing_by_col": next_landing_by_col,
+        "existing_lines": existing_lines,
+        "ascii_grid": "\n".join(ascii_rows),
+    }
+
+
+def describe_move_lines(
+    board: Board,
+    col: int,
+    player: int,
+    refutation_line: list[int] | None = None,
+) -> dict[str, Any]:
+    """Describe exact line geometry after ``player`` drops in legal ``col`` (1..7)."""
+    row = board.get_drop_row(col)
+    if row is None:
+        return {
+            "active_axes": [],
+            "new_winning_threats": [],
+            "blocks_opponent_threats": [],
+            "opponent_reply_reason": "column is full",
+        }
+
+    col_0 = col - 1
+    opponent = 3 - player
+    opp_threats_before = find_threats(board, opponent)
+    blocks_opponent_threats = [
+        _fmt_sq(t["row"], t["col"] - 1)
+        for t in opp_threats_before
+        if t["row"] == row and t["col"] == col
+    ]
+    my_threats_before_pos = {(t["row"], t["col"]) for t in find_threats(board, player)}
+
+    after = board.clone()
+    after.play(col)
+    grid = after.grid
+
+    best_by_axis: dict[tuple[int, int], dict[str, Any]] = {}
+    for dr, dc in _DIRECTIONS:
+        direction = _axis_direction_name(dr, dc)
+        for offset in range(-(WIN_LENGTH - 1), 1):
+            r0 = row + offset * dr
+            c0 = col_0 + offset * dc
+            r3 = r0 + (WIN_LENGTH - 1) * dr
+            c3 = c0 + (WIN_LENGTH - 1) * dc
+            if not (0 <= r0 < ROWS and 0 <= c0 < COLS and 0 <= r3 < ROWS and 0 <= c3 < COLS):
+                continue
+            window = [(r0 + i * dr, c0 + i * dc) for i in range(WIN_LENGTH)]
+            vals = [grid[r][c] for r, c in window]
+            if opponent in vals:
+                continue
+            friendly_count = vals.count(player)
+            if friendly_count < 2:
+                continue
+            linked_discs = [
+                _fmt_sq(r, c)
+                for r, c in window
+                if grid[r][c] == player and not (r == row and c == col_0)
+            ]
+            open_squares = [_fmt_sq(r, c) for r, c in window if grid[r][c] == 0]
+            candidate = {
+                "direction": direction,
+                "friendly_count": friendly_count,
+                "linked_discs": linked_discs,
+                "open_squares": open_squares,
+                "creates_winning_threat": friendly_count >= 3,
+            }
+            prev = best_by_axis.get((dr, dc))
+            if prev is None or friendly_count > prev["friendly_count"]:
+                best_by_axis[(dr, dc)] = candidate
+
+    active_axes = list(best_by_axis.values())
+
+    new_winning_threats: list[dict[str, Any]] = []
+    if not after.is_terminal:
+        for t in find_threats(after, player):
+            if (t["row"], t["col"]) not in my_threats_before_pos:
+                new_winning_threats.append(
+                    {
+                        "square": _fmt_sq(t["row"], t["col"] - 1),
+                        "playable_now": bool(t["playable_now"]),
+                    }
+                )
+
+    opponent_reply_reason = "general positional reply"
+    if not after.is_terminal and refutation_line:
+        reply_col = refutation_line[0]
+        if reply_col in after.legal_moves():
+            reply_geom = evaluate_square_geometry(after, reply_col, opponent)
+            reply_fork = detect_fork_after_move(after, reply_col, opponent)
+            reply_sim = after.clone()
+            reply_row = reply_sim.play(reply_col)
+            if reply_sim.is_terminal and reply_sim.winner == opponent:
+                opponent_reply_reason = (
+                    f"opponent wins immediately at Col {reply_col}, Row {reply_row + 1}"
+                )
+            elif reply_fork["is_fork"]:
+                opponent_reply_reason = (
+                    f"opponent replies at Col {reply_col}, Row {reply_row + 1} creating a fork"
+                )
+            elif reply_geom["extends_to_three"]:
+                opponent_reply_reason = (
+                    f"opponent replies at Col {reply_col}, Row {reply_row + 1} creating a 3-in-a-row threat"
+                )
+            elif reply_geom["connects_friendly_pair"]:
+                opponent_reply_reason = (
+                    f"opponent replies at Col {reply_col}, Row {reply_row + 1} building a 2-in-a-row pair"
+                )
+            elif reply_col == 4:
+                opponent_reply_reason = (
+                    f"opponent claims center at Col 4, Row {reply_row + 1}"
+                )
+            else:
+                opponent_reply_reason = (
+                    f"opponent replies at Col {reply_col}, Row {reply_row + 1} (general positional reply)"
+                )
+
+    return {
+        "active_axes": active_axes,
+        "new_winning_threats": new_winning_threats,
+        "blocks_opponent_threats": blocks_opponent_threats,
+        "opponent_reply_reason": opponent_reply_reason,
+    }
+
+
+def build_qa_position_context(
+    board: Board,
+    solver: Any,
+    mentioned_cols: list[int],
+    attempted_col: int | None,
+    reveal_solution: bool,
+) -> dict[str, Any]:
+    """Build a compact, 100% solver-verified JSON fact bundle for Ask Coach Q&A."""
+    from backend.solver_bridge import describe_solver_score
+
+    player = board.current_player
+    opponent = 3 - player
+    move_count = len(board.move_history)
+    if move_count < 8:
+        game_phase = "opening"
+    elif move_count < 24:
+        game_phase = "midgame"
+    else:
+        game_phase = "endgame"
+
+    player_label = "Black (Player 1)" if player == 1 else "White (Player 2)"
+
+    board_snapshot = build_board_snapshot(board)
+
+    if board.is_terminal:
+        return {
+            "is_terminal": True,
+            "winner": board.winner,
+            "current_player": player_label,
+            "move_number": move_count,
+            "game_phase": game_phase,
+            "active_threats": {"you": [], "opponent": []},
+            "best_score_desc": describe_solver_score(None, move_count),
+            "best_moves": [],
+            "board_snapshot": board_snapshot,
+            "analyzed_columns": [],
+        }
+
+    analysis = solver.analyze_position(board.move_history)
+    legal_moves = board.legal_moves()
+    best_moves = analysis["best_moves"]
+    best_score_desc = describe_solver_score(analysis["best_score"], move_count)
+
+    my_threats = [
+        {"col": t["col"], "row_1_indexed": t["row"] + 1, "playable_now": t["playable_now"]}
+        for t in find_threats(board, player)
+    ]
+    opp_threats = [
+        {"col": t["col"], "row_1_indexed": t["row"] + 1, "playable_now": t["playable_now"]}
+        for t in find_threats(board, opponent)
+    ]
+
+    # Select up to 4 unique legal columns to analyze in detail
+    candidate_cols: list[int] = []
+    for c in mentioned_cols:
+        if c in legal_moves and c not in candidate_cols:
+            candidate_cols.append(c)
+    if attempted_col is not None and attempted_col in legal_moves and attempted_col not in candidate_cols:
+        candidate_cols.append(attempted_col)
+    if reveal_solution:
+        for c in best_moves[:2]:
+            if c in legal_moves and c not in candidate_cols:
+                candidate_cols.append(c)
+    candidate_cols = candidate_cols[:4]
+
+    analyzed_columns: list[dict[str, Any]] = []
+    for col in candidate_cols:
+        tactics = analyze_move_tactics(board, col, best_moves)
+        geom = tactics["attempted_geometry"]
+        score = analysis["column_scores"][col]
+        score_desc = describe_solver_score(score, move_count)
+        pair_info = _check_bottom_row_pair_info(board, col, player)
+
+        after = board.clone()
+        after.play(col)
+        ref_narrative = ""
+        pv: list[int] = []
+        if not after.is_terminal:
+            pv = solver.get_principal_variation(board.move_history + str(col), max_plies=3)
+            if pv:
+                ref_narrative = explain_refutation_line(board, col, pv, max_steps=3)["narrative"]
+        line_details = describe_move_lines(board, col, player, refutation_line=pv)
+
+        analyzed_columns.append(
+            {
+                "col": col,
+                "row_1_indexed": geom["row_1_indexed"],
+                "score": score,
+                "score_label": score_desc["plain_label"],
+                "horizon": score_desc["horizon"],
+                "tactical_flags": {
+                    "is_immediate_win": tactics["is_immediate_win"],
+                    "blocks_immediate_win": bool(tactics["opponent_immediate_win_cols"])
+                    and col in tactics["opponent_immediate_win_cols"],
+                    "is_suicide_move": tactics["is_suicide_move"],
+                    "suicide_cell": (
+                        {
+                            "col": tactics["suicide_cell"]["col"],
+                            "row_1_indexed": tactics["suicide_cell"]["row"] + 1,
+                        }
+                        if tactics["suicide_cell"]
+                        else None
+                    ),
+                    "creates_fork": tactics["creates_fork"],
+                    "allows_opponent_fork": tactics["allows_opponent_fork"],
+                },
+                "geometry": {
+                    "connects_friendly_pair": geom["connects_friendly_pair"],
+                    "extends_to_three": geom["extends_to_three"],
+                    "sits_on_opponent": geom["sits_on_opponent"],
+                    "blocked_on_one_side": pair_info["type"] == "adjacent_capped",
+                    "split_gap_pair": pair_info["type"] == "split_gap",
+                },
+                "line_details": line_details,
+                "refutation_narrative": ref_narrative,
+            }
+        )
+
+    exposed_best_moves = (
+        best_moves
+        if reveal_solution
+        else [c for c in best_moves if c in mentioned_cols]
+    )
+
+    return {
+        "is_terminal": False,
+        "current_player": player_label,
+        "move_number": move_count + 1,
+        "game_phase": game_phase,
+        "active_threats": {"you": my_threats[:6], "opponent": opp_threats[:6]},
+        "best_score_desc": best_score_desc,
+        "best_moves": exposed_best_moves,
+        "board_snapshot": board_snapshot,
+        "analyzed_columns": analyzed_columns,
     }

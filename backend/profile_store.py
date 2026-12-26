@@ -22,11 +22,8 @@ TRACKABLE_HABIT_CONCEPTS: frozenset[str] = frozenset(
         "suicide_move",
         "allows_opponent_fork",
         "missed_fork",
-        "center_control",
-        "center_stack_conceded",
-        "missed_bottom_row_connection",
-        "weak_edge_play",
-        "unnecessary_vertical_stack",
+        "missed_short_win",
+        "short_horizon_loss",
     }
 )
 

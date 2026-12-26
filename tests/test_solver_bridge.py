@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from backend.board import Board
-from backend.solver_bridge import SolverBridge
+from backend.solver_bridge import SolverBridge, describe_solver_score
 
 
 @pytest.fixture(scope="module")
@@ -115,3 +115,48 @@ def test_board_clone_and_drop_row() -> None:
     assert b.get_drop_row(4) == 2
     assert cloned.move_history == "44354"
     assert cloned.get_drop_row(4) == 3
+
+
+def test_describe_solver_score_formula() -> None:
+    # Immediate win-in-1 (plies_played=6, P1 to move, col 4 -> +18)
+    s_win1 = describe_solver_score(18, plies_played=6)
+    assert s_win1["outcome"] == "win"
+    assert s_win1["horizon"] == "immediate"
+    assert s_win1["moves_to_end"] == 1
+    assert s_win1["formatted"] == "+18"
+    assert s_win1["plain_label"] == "Immediate win available"
+
+    # Short win (plies_played=4, P1 to move -> win in 2 moves)
+    s_short_win = describe_solver_score(18, plies_played=4)
+    assert s_short_win["outcome"] == "win"
+    assert s_short_win["horizon"] == "short"
+    assert s_short_win["moves_to_end"] == 2
+    assert "2 moves" in s_short_win["plain_label"]
+
+    # Long win (empty board, col 4 -> +1, 21 moves out)
+    s_long_win = describe_solver_score(1, plies_played=0)
+    assert s_long_win["outcome"] == "win"
+    assert s_long_win["horizon"] == "long"
+    assert s_long_win["moves_to_end"] == 21
+    assert "Long-term winning edge" in s_long_win["plain_label"]
+
+    # Immediate loss-in-1 (plies_played=5, P2 to move, col 1 -> -18)
+    s_loss1 = describe_solver_score(-18, plies_played=5)
+    assert s_loss1["outcome"] == "loss"
+    assert s_loss1["horizon"] == "immediate"
+    assert s_loss1["moves_to_end"] == 1
+    assert s_loss1["formatted"] == "-18"
+    assert s_loss1["plain_label"] == "Opponent wins next turn"
+
+    # Draw
+    s_draw = describe_solver_score(0, plies_played=10)
+    assert s_draw["outcome"] == "draw"
+    assert s_draw["horizon"] == "draw"
+    assert s_draw["moves_to_end"] is None
+    assert s_draw["formatted"] == "0"
+
+    # Terminal None
+    s_none = describe_solver_score(None, plies_played=10)
+    assert s_none["outcome"] == "terminal"
+    assert s_none["horizon"] == "terminal"
+    assert s_none["formatted"] == "--"

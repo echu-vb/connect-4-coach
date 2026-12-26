@@ -6,12 +6,17 @@ import time
 
 from backend.analyzer import (
     analyze_move_tactics,
+    build_big_picture_note,
+    build_board_snapshot,
+    build_qa_position_context,
+    describe_move_lines,
     detect_fork_after_move,
     evaluate_square_geometry,
     explain_refutation_line,
     find_threats,
 )
 from backend.board import Board
+from backend.solver_bridge import SolverBridge
 
 
 def test_immediate_win_and_missed_immediate_win() -> None:
@@ -177,3 +182,88 @@ def test_explain_refutation_line_immediate_win_and_positional() -> None:
     assert ref_pos["narrative"] != ""
     assert "\u2014" not in ref_pos["narrative"]
     assert "\u2013" not in ref_pos["narrative"]
+
+
+def test_explain_refutation_line_midgame_no_false_stacked_vertical_fork() -> None:
+    # Black (1): (1,2),(1,3),(1,4),(2,2),(3,4),(5,4)
+    # White (2): (1,1),(1,5),(1,7),(2,4),(3,2),(4,4)
+    board = Board()
+    for r1, c1 in [(1, 2), (1, 3), (1, 4), (2, 2), (3, 4), (5, 4)]:
+        board.grid[r1 - 1][c1 - 1] = 1
+    for r1, c1 in [(1, 1), (1, 5), (1, 7), (2, 4), (3, 2), (4, 4)]:
+        board.grid[r1 - 1][c1 - 1] = 2
+    board.move_history = "4" * 12
+    board.current_player = 1
+
+    res = explain_refutation_line(board, 6, [6, 3, 3], max_steps=4)
+    for step in res["steps"]:
+        assert "stacked vertical double threat" not in step["summary"].lower()
+    assert "stacked vertical double threat" not in res["narrative"].lower()
+
+
+def test_build_big_picture_note_capped_and_split_gap() -> None:
+    # "43": P1 at (0,4), P2 at (0,3).
+    # Playing col 5 forms adjacent bottom-row pair (4,5) capped on left at col 3.
+    board = Board.from_move_string("43")
+    note_capped = build_big_picture_note(board, 5, {}, {})
+    assert note_capped is not None
+    assert "Column 3" in note_capped
+    assert "Columns 4 and 5" in note_capped
+
+    # Playing col 6 leaves split gap at col 5 between cols 4 and 6.
+    note_split = build_big_picture_note(board, 6, {}, {})
+    assert note_split is not None
+    assert "open gap" in note_split.lower()
+    assert "Columns 4 and 6" in note_split
+
+
+def test_build_qa_position_context() -> None:
+    solver = SolverBridge()
+    board = Board.from_move_string("43")
+    ctx_hidden = build_qa_position_context(
+        board, solver, mentioned_cols=[5], attempted_col=5, reveal_solution=False
+    )
+    assert ctx_hidden["is_terminal"] is False
+    assert any(c["col"] == 5 for c in ctx_hidden["analyzed_columns"])
+    col5_entry = next(c for c in ctx_hidden["analyzed_columns"] if c["col"] == 5)
+    assert col5_entry["geometry"]["blocked_on_one_side"] is True
+    assert ctx_hidden["best_moves"] == [] or 5 in ctx_hidden["best_moves"]
+
+    ctx_full = build_qa_position_context(
+        board, solver, mentioned_cols=[5, 4], attempted_col=None, reveal_solution=True
+    )
+    cols = [c["col"] for c in ctx_full["analyzed_columns"]]
+    assert 5 in cols and 4 in cols
+    assert len(ctx_full["best_moves"]) >= 1
+    assert "board_snapshot" in ctx_full
+    assert "line_details" in ctx_full["analyzed_columns"][0]
+
+
+def test_board_snapshot_and_describe_move_lines_444443655374() -> None:
+    board = Board.from_move_string("444443655374")
+    snapshot = build_board_snapshot(board)
+
+    assert snapshot["next_landing_by_col"]["Col 4"] == "FULL"
+    assert snapshot["next_landing_by_col"]["Col 5"] == "Row 3"
+    assert snapshot["next_landing_by_col"]["Col 3"] == "Row 3"
+    assert "Col 4, Row 1" in snapshot["black_discs"]
+    assert "Col 4, Row 6" in snapshot["white_discs"]
+    assert "R6:" in snapshot["ascii_grid"]
+    assert "C1 C2 C3 C4 C5 C6 C7" in snapshot["ascii_grid"]
+
+    # Current player is Black (P1) after 12 moves
+    assert board.current_player == 1
+    col5_lines = describe_move_lines(board, 5, 1)
+    assert isinstance(col5_lines["active_axes"], list)
+    for ax in col5_lines["active_axes"]:
+        assert ax["creates_winning_threat"] == (ax["friendly_count"] >= 3)
+        assert ax["direction"] in ("horizontal", "vertical", "diagonal")
+
+    # Playing Col 5 on "444443655374" should not be falsely labeled "connected threat"
+    # unless it genuinely extends to 3 in a row.
+    geom5 = evaluate_square_geometry(board, 5, 1)
+    ref = explain_refutation_line(board, 5, [], max_steps=1)
+    if not geom5["extends_to_three"] and geom5["connects_friendly_pair"]:
+        assert ref["steps"][0]["event_tag"] == "builds_pair"
+        assert "2-in-a-row pair" in ref["steps"][0]["summary"]
+        assert "connected threat" not in ref["steps"][0]["summary"]
